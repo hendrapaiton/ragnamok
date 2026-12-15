@@ -47,6 +47,19 @@ dipertahankan agar rujukan silang di dokumen lain tetap sah.
   `lopdf` sebagai dependensi proyek (hasil benchmark di atas; hanya dipakai
   scratch di luar repo) dan hitung matriks transform manual (rawan urutan
   `post_transform`).
+- **D61 TLS + transport `input_type` (Fase 3 live)** — fitur facade Rig
+  menjadi `["reqwest", "rustls"]`: tanpa TLS stack, `rig-reqwest` aktif
+  tanpa fitur apa pun dan semua request HTTPS gagal (`error sending
+  request`) — terbukti dengan jaringan sehat (curl 200) vs `cargo tree`
+  features kosong. NVIDIA menolak embedding tanpa `input_type` untuk model
+  asymmetric (400, D9): diselesaikan dengan middleware `HttpMiddleware`
+  terverifikasi `rig-scout` pada source terpin — `before_request_body`
+  menyuntikkan `input_type` hanya untuk path `/embeddings`, dengan dua
+  instance terparameterisasi (`passage` untuk dokumen via builder, `query`
+  untuk `embed_text`) karena kedua bentuk request identik di lapisan
+  transport. Alternatif satu wrapper `HttpClientExt` penuh ditolak:
+  middleware adalah jalur terpendek yang terverifikasi (hook body resmi +
+  `with_middleware`).
 
 ## Data & korpus
 - **D4 Prefix metadata** — teks embed selalu `[doc_id | title | section] text`;

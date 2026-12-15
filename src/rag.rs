@@ -6,7 +6,9 @@
 
 use anyhow::{Context, Result};
 use rig::embeddings::EmbeddingsBuilder;
+use rig::http_client::{Bytes, Exchange, HeaderMap, HttpMiddleware, Result as HttpResult};
 use rig::providers::openai::{OpenAI, OpenAIConfig};
+use rig::wasm_compat::WasmBoxedFuture;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -74,10 +76,60 @@ impl Config {
         })
     }
 
-    fn client(&self) -> OpenAI {
+    /// OpenAI client whose transport injects `input_type` into embeddings
+    /// request bodies (D9: the model is asymmetric and the provider rejects
+    /// requests without it; Rig's OpenAI dialect never sends it). Documents
+    /// use `"passage"`, queries `"query"` — two differently parameterized
+    /// transports, because the two request shapes are indistinguishable at
+    /// the transport layer (verified in pinned source by rig-scout).
+    fn embedding_client(&self, input_type: &'static str) -> OpenAI {
+        let http = rig::rig_reqwest::shared().with_middleware(InjectInputType(input_type));
         OpenAIConfig::new(self.api_key.clone())
             .with_base_url(self.base_url.clone())
-            .client()
+            .connect(http)
+    }
+}
+
+/// Middleware that adds `"input_type"` to embeddings JSON bodies.
+struct InjectInputType(&'static str);
+
+/// Insert/replace `input_type` in a JSON object body. Pure and unit-tested.
+fn inject_input_type(body: &[u8], input_type: &str) -> HttpResult<Bytes> {
+    let permanent = |msg: String| {
+        rig::http_client::Error::permanent(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            msg,
+        ))
+    };
+    let mut value: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|e| permanent(format!("parsing request body: {e}")))?;
+    let obj = value
+        .as_object_mut()
+        .ok_or_else(|| permanent("request body is not a JSON object".to_string()))?;
+    obj.insert(
+        "input_type".to_string(),
+        serde_json::Value::String(input_type.to_string()),
+    );
+    let bytes = serde_json::to_vec(&value)
+        .map_err(|e| permanent(format!("serializing request body: {e}")))?;
+    Ok(Bytes::from(bytes))
+}
+
+impl HttpMiddleware for InjectInputType {
+    fn before_request_body<'a>(
+        &'a self,
+        exchange: Exchange<'a>,
+        _headers: &'a HeaderMap,
+        body: Bytes,
+    ) -> WasmBoxedFuture<'a, HttpResult<Bytes>> {
+        let input_type = self.0;
+        let is_embeddings = exchange.uri.path().ends_with("/embeddings");
+        Box::pin(async move {
+            if !is_embeddings {
+                return Ok(body);
+            }
+            inject_input_type(&body, input_type)
+        })
     }
 }
 
@@ -124,6 +176,14 @@ impl VectorCache {
         }
         let json = serde_json::to_string(self).context("serializing vector cache")?;
         std::fs::write(path, json).with_context(|| format!("writing {}", path.display()))?;
+        // Keep the generated cache inside the D43 permission policy
+        // regardless of the process umask.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644))
+                .with_context(|| format!("setting permissions on {}", path.display()))?;
+        }
         Ok(())
     }
 }
@@ -158,7 +218,9 @@ impl RateLimiter {
 /// Embed texts in batches of `EMBED_BATCH` through the limiter. Order of
 /// the returned vectors matches the input (Rig's builder preserves it).
 pub async fn embed_texts(config: &Config, texts: &[String]) -> Result<Vec<Vec<f64>>> {
-    let model = config.client().embedding(config.embed_model.clone(), None);
+    let model = config
+        .embedding_client("passage")
+        .embedding(config.embed_model.clone(), None);
     let mut limiter = RateLimiter::new();
     let mut out: Vec<Vec<f64>> = Vec::with_capacity(texts.len());
     for (i, batch) in texts.chunks(EMBED_BATCH).enumerate() {
@@ -189,7 +251,9 @@ pub async fn embed_texts(config: &Config, texts: &[String]) -> Result<Vec<Vec<f6
 
 /// Embed one query text.
 pub async fn embed_query(config: &Config, query: &str) -> Result<Vec<f64>> {
-    let model = config.client().embedding(config.embed_model.clone(), None);
+    let model = config
+        .embedding_client("query")
+        .embedding(config.embed_model.clone(), None);
     let embedding = model
         .embed_text(query)
         .await
@@ -352,6 +416,31 @@ mod tests {
             "model mismatch must invalidate"
         );
         std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn inject_input_type_rewrites_json_object() {
+        let out = inject_input_type(br#"{"model":"m","input":["a","b"]}"#, "passage")
+            .expect("injection succeeds");
+        let value: serde_json::Value = serde_json::from_slice(&out).expect("valid JSON");
+        assert_eq!(value["input_type"], "passage");
+        assert_eq!(value["model"], "m");
+        assert_eq!(value["input"][1], "b");
+        assert!(inject_input_type(b"not json", "query").is_err());
+        assert!(inject_input_type(b"[1,2]", "query").is_err());
+    }
+
+    #[test]
+    fn embedding_clients_construct_offline() {
+        // Construction only (no send): both parameterized clients build and
+        // expose an embedding model.
+        let config = Config {
+            api_key: "key".to_string(),
+            base_url: DEFAULT_BASE_URL.to_string(),
+            embed_model: DEFAULT_EMBED_MODEL.to_string(),
+        };
+        let _passage = config.embedding_client("passage");
+        let _query = config.embedding_client("query");
     }
 
     /// Live provider check (D9: nemotron-3.5-embed-1b is 2048d). Ignored by

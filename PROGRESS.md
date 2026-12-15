@@ -1,11 +1,9 @@
 # PROGRESS — status terkini (baca ini dulu)
 
-Terakhir diperbarui: 2026-12-15 — Fase 3 **berjalan, belum selesai**:
-baseline BM25 terukur dan jalur dense terimplementasi (lulus offline),
-tetapi pengukuran dense live + angka kalibrasi abstain menunggu
-`NVIDIA_API_KEY` (tidak ada di host ini; `.env` mode 600 atau env).
-`scripts/verify.sh` hijau (tes live `#[ignore]`). Kotak Fase 3 sengaja
-tetap kosong sampai tabel BM25 vs dense lengkap. (Reset titik mulai
+Terakhir diperbarui: 2026-12-15 — Fase 3 (embedding dan retrieval tanpa
+LLM) **selesai**: tabel BM25 vs dense lengkap terukur live dan kalibrasi
+abstain menghasilkan threshold 0,3759; `verify.sh` hijau. Posisi eksekusi
+berhenti di gerbang Fase 3 menunggu OK user untuk Fase 4. (Reset titik mulai
 dari 0, penataan
 ulang repo D55/D56, audit konsistensi S1–S9/B1–B3/R1–R7, dan pin eksak
 plugin Superpowers D59 tetap tercatat di Log sesi.)
@@ -15,7 +13,7 @@ plugin Superpowers D59 tetap tercatat di Log sesi.)
 > **Baca status dalam dua lapis — jangan tertukar.**
 > - **Posisi kini (checkout ini): mulai dari 0.** Kotak centang di bawah
 >   adalah satu-satunya penanda progres eksekusi di checkout ini; saat ini
->   Fase 3 berjalan: BM25 selesai terukur, dense menunggu `NVIDIA_API_KEY`.
+>   Fase 3 selesai, Fase 4 belum dikerjakan (menunggu OK user).
 > - **Status rujukan (`docs/04-roadmap.md`): keadaan akhir yang pernah
 >   dicapai proyek** sebelum repo ditata ulang untuk mulai dari 0
 >   (D55/D56) — perilaku sistem tercatat sampai D52, keputusan sampai D59.
@@ -29,9 +27,10 @@ plugin Superpowers D59 tetap tercatat di Log sesi.)
       *(rujukan: selesai)*
 - [x] Fase 2: Chunk + metadata — selesai di checkout ini (lihat Log sesi)
       *(rujukan: selesai, digenerikkan lagi di Fase 6)*
-- [ ] Fase 3: Embedding dan retrieval (tanpa LLM) *(rujukan: selesai)*
-      ← berjalan: BM25 terukur; dense live menunggu `NVIDIA_API_KEY`
+- [x] Fase 3: Embedding dan retrieval (tanpa LLM) — selesai di checkout
+      ini (lihat Log sesi) *(rujukan: selesai)*
 - [ ] Fase 4: Jawaban dengan sitasi *(rujukan: selesai)*
+      ← berikutnya, menunggu OK user
 - [ ] Fase 5 (stretch): Murni Rust *(rujukan: selesai sebagai audit)*
 - [ ] Fase 6: Korpus generik + sync manifest *(rujukan: selesai)*
 - [ ] Fase 7: Tuning retrieval korpus IDX *(rujukan: berhenti di gerbang)*
@@ -57,6 +56,30 @@ Kriteria tiap fase: `docs/04-roadmap.md`. Aturan kerja: `AGENTS.md`.
 - [x] `scripts/verify.sh` hijau, lalu berhenti dan minta OK user
 
 ## Log sesi
+- 2026-12-15: **Fase 3 selesai.** Live dense dengan `NVIDIA_API_KEY` user
+  (`.env` mode 600) setelah dua perbaikan berakar-bukti (D61): (1) fitur
+  facade Rig ditambah `rustls` — tanpa TLS stack `rig-reqwest` berfitur
+  kosong dan semua HTTPS gagal di pengiriman (bukti: curl 200 vs
+  `cargo tree` features kosong); (2) middleware `InjectInputType`
+  (`HttpMiddleware::before_request_body`, terverifikasi `rig-scout`):
+  menyuntik `input_type` pada body JSON `/embeddings`, instance terpisah
+  `passage` (dokumen) dan `query` (`embed_text`). Tes live satu teks lulus
+  (dim 2048, D9) sebelum embedding korpus penuh: **11.071 vektor baru
+  dalam 12m22s** (346 batch × limiter 2 dtk, D24), cache
+  `index_cache/vectors.json` tanda tangan `nvidia/nemotron-3.5-embed-1b|1|2048`
+  (285 MB JSON — biaya format teks; store biner SQLite adalah D41).
+  Tabel perbandingan di `ask --eval`: **BM25 recall@3 0,250 / MRR 0,126**
+  vs **dense recall@3 0,125 / MRR 0,054** — dense mentah lebih lemah
+  (selaras angka kanonis historis D42), jadi hybrid **tidak** diambil pada
+  gerbang ini; kandidat konteks Fase 4 = BM25 dengan gerbang abstain dense.
+  Kalibrasi abstain terukur: positif terlemah **0,5039** (skor dense terbaik
+  pasca-ranking per soal positif) vs negatif Q7 **0,2479** → **threshold
+  0,3759** (angka ini yang dihardcode Fase 4 awal; kalibrasi ulang historis
+  D48 menghasilkan 0,37 pada pipeline akhir). `ask --retrieve-only` mencetak
+  top-5 dense + skor + `file hal. N` + section. 26 tes lulus + 1 live-test
+  ter-ignore yang sudah pernah hijau manual, `verify.sh` ALL GREEN
+  (termasuk perbaikan bug skripnya sendiri: cek berkas-644 kini
+  mengecualikan `.env` yang memang wajib 600). Berhenti di gerbang Fase 3.
 - 2026-12-15: **Fase 3 berjalan (belum selesai).** (1) Baseline BM25 dulu
   (urutan roadmap langkah 5): `src/retrieval.rs` tokenizer D23/D42
   (lowercase Unicode, token alfanumerik maksimal, pemisah ribuan `.`/`,`

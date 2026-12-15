@@ -13,7 +13,7 @@ if [ -n "$bad_dirs" ]; then
     echo "$bad_dirs" >&2
     exit 1
 fi
-bad_files=$(find . -path ./.git -prune -o -path ./target -prune -o -path ./scripts -prune -o -type f ! -perm 644 -print)
+bad_files=$(find . -path ./.git -prune -o -path ./target -prune -o -path ./scripts -prune -o -path ./.env -prune -o -type f ! -perm 644 -print)
 if [ -n "$bad_files" ]; then
     echo "verify: files not 644:" >&2
     echo "$bad_files" >&2
