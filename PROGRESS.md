@@ -1,8 +1,8 @@
 # PROGRESS — status terkini (baca ini dulu)
 
-Terakhir diperbarui: 2026-12-15 — Fase 0 (scaffold) selesai dan
+Terakhir diperbarui: 2026-12-15 — Fase 1 (PDF ke teks) selesai dan
 `scripts/verify.sh` hijau penuh; posisi eksekusi berhenti di gerbang
-Fase 0 menunggu OK user untuk Fase 1. (Reset titik mulai dari 0, penataan
+Fase 1 menunggu OK user untuk Fase 2. (Reset titik mulai dari 0, penataan
 ulang repo D55/D56, audit konsistensi S1–S9/B1–B3/R1–R7, dan pin eksak
 plugin Superpowers D59 tetap tercatat di Log sesi.)
 
@@ -11,7 +11,7 @@ plugin Superpowers D59 tetap tercatat di Log sesi.)
 > **Baca status dalam dua lapis — jangan tertukar.**
 > - **Posisi kini (checkout ini): mulai dari 0.** Kotak centang di bawah
 >   adalah satu-satunya penanda progres eksekusi di checkout ini; saat ini
->   Fase 0 selesai, Fase 1 belum dikerjakan (menunggu OK user).
+>   Fase 1 selesai, Fase 2 belum dikerjakan (menunggu OK user).
 > - **Status rujukan (`docs/04-roadmap.md`): keadaan akhir yang pernah
 >   dicapai proyek** sebelum repo ditata ulang untuk mulai dari 0
 >   (D55/D56) — perilaku sistem tercatat sampai D52, keputusan sampai D59.
@@ -21,8 +21,10 @@ plugin Superpowers D59 tetap tercatat di Log sesi.)
 
 - [x] **Fase 0: Scaffold** — selesai di checkout ini (lihat Log sesi)
       *(rujukan docs/04: selesai)*
-- [ ] Fase 1: PDF ke teks *(rujukan: selesai)* ← berikutnya, menunggu OK user
+- [x] Fase 1: PDF ke teks — selesai di checkout ini (lihat Log sesi)
+      *(rujukan: selesai)*
 - [ ] Fase 2: Chunk + metadata *(rujukan: selesai, digenerikkan lagi di Fase 6)*
+      ← berikutnya, menunggu OK user
 - [ ] Fase 3: Embedding dan retrieval (tanpa LLM) *(rujukan: selesai)*
 - [ ] Fase 4: Jawaban dengan sitasi *(rujukan: selesai)*
 - [ ] Fase 5 (stretch): Murni Rust *(rujukan: selesai sebagai audit)*
@@ -50,6 +52,26 @@ Kriteria tiap fase: `docs/04-roadmap.md`. Aturan kerja: `AGENTS.md`.
 - [x] `scripts/verify.sh` hijau, lalu berhenti dan minta OK user
 
 ## Log sesi
+- 2026-12-15: **Fase 1 selesai.** Benchmark dua crate pada 3 file korpus vs
+  oracle `pdftotext -layout` (scratch di luar repo, sudah dibuang; `lopdf`
+  tidak masuk `Cargo.toml` proyek): recall kata pdf-extract 0,999–1,000 dan
+  needle ketemu di 3/3 file vs lopdf 0,936–0,941 dan **0 kata pada GOTO** —
+  mengkonfirmasi `pdf-extract =0.12.1` (D8/D20, ditegaskan di D60).
+  `src/ingest.rs`: `PageText{page,text}`; `read_pdf` (plain per halaman via
+  `extract_text_by_pages`) dan `read_pdf_columns` (OutputDev kustom:
+  glyph+koordinat → gutter kosong terlebar di tengah halaman → kolom kiri
+  lalu kanan; renderer murni terpisah). `ingest --dump <PATH> [--columns]`
+  mencetak `--- halaman N ---` per halaman. Dependensi baru: `anyhow`,
+  `pdf-extract`, `euclid` type-only (D60). `clippy.toml` ditambah
+  `allow-expect-in-tests` (D15: izinkan di test berlaku unwrap+expect).
+  Tes (6 passed): semua 8 PDF korpus terbaca tanpa panic, nomor halaman
+  berurutan 1-based (smoke: BBCA_FinancialStatement 72 halaman = `pdfinfo`),
+  7 fakta emas Q1–Q4/Q6/Q8/Q9 (`docs/05-eval.md`) ada di teks ekstraksi
+  ternormalisasi-spasi (D17/D21), renderer kolom sintetis tidak interleaved,
+  ekstraksi kolom sampel korpus >1000 kata. Seleksi per halaman untuk
+  halaman tabel (D35) adalah pekerjaan Fase 8 — dua mode ekstraksi kini
+  sudah tersedia sebagai prasyaratnya. `verify.sh` ALL GREEN. Berhenti di
+  gerbang Fase 1.
 - 2026-12-15: **Fase 0 selesai.** `cargo init` (`idx-rag`); `rig = "=0.47.2"`
   dengan `default-features = false` + fitur minimal `reqwest` (dipilih
   `rig-scout` dari source terpin: satu-satunya fitur yang membuka konstruktor

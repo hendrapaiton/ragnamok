@@ -1,4 +1,8 @@
+mod ingest;
+
+use anyhow::Context;
 use clap::{Parser, Subcommand};
+use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(
@@ -16,7 +20,15 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Sync the index from the corpus manifest and embed new chunks.
-    Ingest,
+    /// With --dump, print extracted page text instead (Fase 1).
+    Ingest {
+        /// Dump extracted text per page for this PDF and exit.
+        #[arg(long)]
+        dump: Option<PathBuf>,
+        /// With --dump, use coordinate columns instead of plain order.
+        #[arg(long)]
+        columns: bool,
+    },
     /// Answer a question from the built index (never syncs, D40).
     Ask {
         /// The question to answer.
@@ -24,15 +36,31 @@ enum Command {
     },
 }
 
-fn main() {
+fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let _ = &cli.dir;
     match &cli.command {
-        Command::Ingest => println!("ingest: not implemented yet (Fase 0 scaffold)"),
+        Command::Ingest { dump, columns } => {
+            if let Some(path) = dump {
+                let pages = if *columns {
+                    ingest::read_pdf_columns(path)
+                } else {
+                    ingest::read_pdf(path)
+                }
+                .with_context(|| format!("dumping {}", path.display()))?;
+                for page in &pages {
+                    println!("--- halaman {} ---", page.page);
+                    println!("{}", page.text);
+                }
+            } else {
+                println!("ingest: manifest sync not implemented yet (Fase 6)");
+            }
+        }
         Command::Ask { question } => {
             println!("ask: not implemented yet (Fase 0 scaffold): {question}")
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

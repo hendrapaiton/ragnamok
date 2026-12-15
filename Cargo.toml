@@ -7,6 +7,11 @@ edition = "2021"
 rig = { version = "=0.47.2", default-features = false, features = ["reqwest"] }
 clap = { version = "4", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+anyhow = "1"
+pdf-extract = "=0.12.1"
+# Type-only dependency: pdf-extract's public OutputDev API uses euclid
+# transforms (see docs/DECISIONS.md D60).
+euclid = "=0.20.5"
 
 [lints.clippy]
 unwrap_used = "deny"

@@ -39,6 +39,14 @@ dipertahankan agar rujukan silang di dokumen lain tetap sah.
 - **D43 Permission/ownership policy** — pohon proyek milik user berjalan:
   folder 755, berkas 644, hanya `scripts/*.sh` executable, tidak ada
   world-writable, `.env` wajib 600/400; ditegakkan langkah pertama verify.
+- **D60 Dependensi Fase 1 (eksekusi ulang)** — `pdf-extract =0.12.1` (D8;
+  ditegaskan ulang pada benchmark 3 file vs oracle `pdftotext -layout`:
+  recall kata pdf-extract 0,999–1,000 vs lopdf 0,936–0,941 dan 0 kata pada
+  GOTO), `anyhow` (stack kanonis, konteks error), `euclid =0.20.5` hanya
+  tipe (`Transform2D`) untuk `OutputDev` pdf-extract. Alternatif ditolak:
+  `lopdf` sebagai dependensi proyek (hasil benchmark di atas; hanya dipakai
+  scratch di luar repo) dan hitung matriks transform manual (rawan urutan
+  `post_transform`).
 
 ## Data & korpus
 - **D4 Prefix metadata** — teks embed selalu `[doc_id | title | section] text`;
