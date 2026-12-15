@@ -82,6 +82,18 @@ dipertahankan agar rujukan silang di dokumen lain tetap sah.
   completion, bukan embedding. Fine-tuning tetap tidak terpicu (D25:
   kegagalan numerik/eksak, bukan mismatch bahasa). Deploy tetap ditunda
   (D26 belum terpenuhi). Detail: addendum `docs/08` seksi 5.
+- **D64 Hasil Fase 7 (berhenti di gerbang)** — judul sampul kini nama
+  perusahaan (`PT … Tbk`, `extract_title` v2, `CHUNKER_VERSION=2`,
+  `PREFIX_VERSION=2`) terukur pada korpus IDX: BM25 recall@3 tetap 0,250
+  tetapi MRR 0,126→**0,233**; dense recall@3 0,125→**0,250** dan MRR
+  0,054→**0,214**. Gerbang 0,50 **tidak tercapai** oleh metode mana pun —
+  fase dinyatakan berhenti di gerbangnya (bukan ditutup diam-diam).
+  Perubahan judul **dipertahankan** karena kedua metode membaik.
+  Konteks jawaban tetap BM25 (MRR tertinggi; alasan D34 beralih ke dense
+  tidak berlaku pada pengukuran ini). Threshold abstain dikalibrasi ulang
+  untuk distribusi prefix-v2: midpoint (0,5878; 0,2457) = **0,4167**,
+  menggantikan 0,3759 Fase 3. Chunk 1200→500 tidak diulang: chunker
+  proyek ini sudah 500 sejak Fase 2 (titik akhir historis D33).
 
 ## Data & korpus
 - **D4 Prefix metadata** — teks embed selalu `[doc_id | title | section] text`;

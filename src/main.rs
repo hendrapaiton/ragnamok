@@ -37,6 +37,9 @@ enum Command {
         /// Export all corpus chunks as JSON to this path (audit/debug).
         #[arg(long)]
         dump_chunks_json: Option<PathBuf>,
+        /// Sync the manifest only; skip embedding missing vectors.
+        #[arg(long)]
+        no_embed: bool,
     },
     /// Answer a question from the built index (never syncs, D40).
     Ask {
@@ -48,6 +51,9 @@ enum Command {
         /// Evaluate retrieval (BM25 baseline + dense) on the golden set.
         #[arg(long)]
         eval: bool,
+        /// With --eval, skip the dense/embed half (offline BM25 only).
+        #[arg(long)]
+        bm25_only: bool,
     },
 }
 
@@ -64,6 +70,7 @@ async fn main() -> anyhow::Result<()> {
             columns,
             dump_chunks,
             dump_chunks_json,
+            no_embed,
         } => {
             if let Some(out_path) = dump_chunks_json {
                 let chunks = ingest::chunk_corpus_dir(std::path::Path::new(corpus_dir))?;
@@ -159,6 +166,10 @@ async fn main() -> anyhow::Result<()> {
                     .into_iter()
                     .flat_map(|e| e.chunks)
                     .collect();
+                if *no_embed {
+                    println!("embed: dilewati (--no-embed)");
+                    return Ok(());
+                }
                 let config = rag::Config::from_env()?;
                 let (cache, newly) =
                     rag::ensure_vectors(&config, &chunks, &rag::default_cache_path()).await?;
@@ -175,6 +186,7 @@ async fn main() -> anyhow::Result<()> {
             question,
             retrieve_only,
             eval,
+            bm25_only,
         } => {
             if *eval {
                 let chunks = rag::load_corpus_chunks(
@@ -200,57 +212,62 @@ async fn main() -> anyhow::Result<()> {
                     "  recall@3 = {:.3}  MRR = {:.3}",
                     report.recall_at_3, report.mrr
                 );
-                match rag::Config::from_env() {
-                    Err(e) => {
-                        println!("dense: pending — {e:#}");
-                    }
-                    Ok(config) => {
-                        let (cache, newly) =
-                            rag::ensure_vectors(&config, &chunks, &rag::default_cache_path())
-                                .await?;
-                        println!(
-                            "dense ({} vektor, {newly} baru, signature {}):",
-                            cache.vectors.len(),
-                            cache.signature()
-                        );
-                        let mut rankings: std::collections::HashMap<&str, Vec<String>> =
-                            std::collections::HashMap::new();
-                        let mut positive_best: Vec<f64> = Vec::new();
-                        let mut negative_best = 0.0f64;
-                        for q in eval::GOLDEN {
-                            let qv = rag::embed_query(&config, q.question).await?;
-                            let hits = rag::dense_search(&qv, &chunks, &cache.vectors);
-                            let best = hits.first().map(|h| h.1).unwrap_or(0.0);
-                            if q.needle.is_some() {
-                                positive_best.push(best);
-                            } else {
-                                negative_best = best;
-                            }
-                            rankings.insert(
-                                q.question,
-                                hits.iter()
-                                    .map(|(i, _)| chunks[*i].chunk_id.clone())
-                                    .collect(),
+                if *bm25_only {
+                    println!("dense: skipped (--bm25-only)");
+                } else {
+                    match rag::Config::from_env() {
+                        Err(e) => {
+                            println!("dense: pending — {e:#}");
+                        }
+                        Ok(config) => {
+                            let (cache, newly) =
+                                rag::ensure_vectors(&config, &chunks, &rag::default_cache_path())
+                                    .await?;
+                            println!(
+                                "dense ({} vektor, {newly} baru, signature {}):",
+                                cache.vectors.len(),
+                                cache.signature()
                             );
-                        }
-                        let dreport = eval::evaluate(&chunks, |q| {
-                            rankings.get(q).cloned().unwrap_or_default()
-                        });
-                        for r in &dreport.per_question {
-                            match r.hit_rank {
-                                Some(rank) => println!("  {}: hit rank {rank}", r.id),
-                                None => println!("  {}: miss", r.id),
+                            let mut rankings: std::collections::HashMap<&str, Vec<String>> =
+                                std::collections::HashMap::new();
+                            let mut positive_best: Vec<f64> = Vec::new();
+                            let mut negative_best = 0.0f64;
+                            for q in eval::GOLDEN {
+                                let qv = rag::embed_query(&config, q.question).await?;
+                                let hits = rag::dense_search(&qv, &chunks, &cache.vectors);
+                                let best = hits.first().map(|h| h.1).unwrap_or(0.0);
+                                if q.needle.is_some() {
+                                    positive_best.push(best);
+                                } else {
+                                    negative_best = best;
+                                }
+                                rankings.insert(
+                                    q.question,
+                                    hits.iter()
+                                        .map(|(i, _)| chunks[*i].chunk_id.clone())
+                                        .collect(),
+                                );
                             }
-                        }
-                        println!(
-                            "  recall@3 = {:.3}  MRR = {:.3}",
-                            dreport.recall_at_3, dreport.mrr
-                        );
-                        let weakest = positive_best.iter().copied().fold(f64::INFINITY, f64::min);
-                        let threshold = rag::calibrate_threshold(&positive_best, negative_best);
-                        println!(
+                            let dreport = eval::evaluate(&chunks, |q| {
+                                rankings.get(q).cloned().unwrap_or_default()
+                            });
+                            for r in &dreport.per_question {
+                                match r.hit_rank {
+                                    Some(rank) => println!("  {}: hit rank {rank}", r.id),
+                                    None => println!("  {}: miss", r.id),
+                                }
+                            }
+                            println!(
+                                "  recall@3 = {:.3}  MRR = {:.3}",
+                                dreport.recall_at_3, dreport.mrr
+                            );
+                            let weakest =
+                                positive_best.iter().copied().fold(f64::INFINITY, f64::min);
+                            let threshold = rag::calibrate_threshold(&positive_best, negative_best);
+                            println!(
                             "  kalibrasi abstain: positif terlemah={weakest:.4} negatif Q7={negative_best:.4} -> threshold={threshold:.4}"
                         );
+                        }
                     }
                 }
             } else if *retrieve_only {

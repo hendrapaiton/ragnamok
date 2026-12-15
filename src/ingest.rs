@@ -146,7 +146,8 @@ pub const MAX_CHARS: usize = 500;
 
 /// Chunker algorithm version (D31/D19): bump whenever chunking changes so
 /// manifest entries built by older logic are reprocessed on sync.
-pub const CHUNKER_VERSION: u32 = 1;
+/// v2 (Fase 7): title comes from the company name (`PT … Tbk`) when present.
+pub const CHUNKER_VERSION: u32 = 2;
 
 /// One chunk of a document with its provenance metadata (contract in
 /// `docs/01-architecture.md`).
@@ -200,9 +201,12 @@ pub fn hash_hex(bytes: &[u8]) -> String {
     format!("{:016x}", fnv1a64(bytes))
 }
 
-/// Title from the cover: prefer a "Laporan Keuangan" line on page 1
-/// (cover letters often start with a document number instead), else the
-/// first reasonably long alphabetic line, else the file name.
+/// Title from the cover (Fase 7/D33): prefer the issuing company name — a
+/// line mentioning `PT … Tbk` — because retrieval prefixes carrying the
+/// company name match questions that name the issuer. Truncate right after
+/// `Tbk` when trailing text follows on the same line. Fallbacks: a
+/// "Laporan Keuangan" line, then the first reasonably long alphabetic
+/// line, then the file name.
 pub fn extract_title(pages: &[PageText], fallback: &str) -> String {
     if let Some(first) = pages.first() {
         let lines: Vec<&str> = first
@@ -211,6 +215,17 @@ pub fn extract_title(pages: &[PageText], fallback: &str) -> String {
             .map(str::trim)
             .filter(|t| !t.is_empty())
             .collect();
+        for t in lines.iter().take(20) {
+            let lower = t.to_lowercase();
+            if lower.contains("tbk")
+                && (lower.contains("pt ") || lower.trim_start().starts_with("pt"))
+            {
+                if let Some(end) = lower.find("tbk") {
+                    return t[..end + 3].trim().to_string();
+                }
+                return t.to_string();
+            }
+        }
         if let Some(t) = lines
             .iter()
             .take(15)
@@ -703,6 +718,15 @@ mod tests {
         let pages = vec![synthetic_page(1, "PT Contoh Tbk")];
         assert_eq!(extract_title(&pages, "x.pdf"), "PT Contoh Tbk");
         assert_eq!(extract_title(&[], "x.pdf"), "x.pdf");
+        // Fase 7: company name beats a Laporan Keuangan line, truncated at Tbk.
+        let pages = vec![synthetic_page(
+            1,
+            "Nomor Surat 008/ACT/2025\nLaporan Keuangan Konsolidasian\nPerusahaan Perseroan (Persero) PT Telekomunikasi Indonesia Tbk dan Entitas Anaknya",
+        )];
+        assert_eq!(
+            extract_title(&pages, "x.pdf"),
+            "Perusahaan Perseroan (Persero) PT Telekomunikasi Indonesia Tbk"
+        );
     }
 
     #[test]

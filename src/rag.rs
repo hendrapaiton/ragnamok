@@ -20,7 +20,8 @@ use crate::ingest::Chunk;
 /// Version of the embedded-text prefix format (docs/01). Bump whenever
 /// `Chunk::embedded_text()` changes; cached vectors with another version
 /// are invalid by signature (D19).
-pub const PREFIX_VERSION: u32 = 1;
+/// v2 (Fase 7): title in the prefix is now the company name (`PT … Tbk`).
+pub const PREFIX_VERSION: u32 = 2;
 
 /// Texts per embedding request (D24): the RPM budget counts requests.
 pub const EMBED_BATCH: usize = 32;
@@ -33,10 +34,12 @@ pub const DEFAULT_BASE_URL: &str = "https://integrate.api.nvidia.com/v1";
 pub const DEFAULT_EMBED_MODEL: &str = "nvidia/nemotron-3.5-embed-1b";
 pub const DEFAULT_CHAT_MODEL: &str = "z-ai/glm-5.3-flash";
 
-/// Dense-score abstain threshold measured in Fase 3 calibration: weakest
-/// positive best-score 0.5039 vs negative Q7 best-score 0.2479, midpoint
-/// 0.3759 (recalibrated to 0.37 only in the later D48 pipeline).
-pub const ABSTAIN_THRESHOLD: f64 = 0.3759;
+/// Dense-score abstain threshold. Fase 3 calibration (prefix v1): weakest
+/// positive 0.5039 vs Q7 0.2479 → 0.3759. Recalibrated in Fase 7 for the
+/// prefix-v2 pipeline (company-name titles): weakest positive 0.5878 vs
+/// Q7 0.2457 → midpoint 0.4167. (The later D48 value 0.37 belongs to the
+/// two-stage pipeline, a different distribution.)
+pub const ABSTAIN_THRESHOLD: f64 = 0.4167;
 
 /// How many BM25 chunks form the answer context (Fase 4 strategy D28:
 /// BM25 context, dense score as abstain gate).
@@ -793,8 +796,9 @@ mod tests {
 
     #[test]
     fn abstain_gate_uses_calibrated_threshold() {
-        assert!(should_abstain(0.2479), "Q7-like score abstains");
-        assert!(!should_abstain(0.5039), "weakest positive passes");
+        // Fase 7 recalibration (prefix v2): Q7 0.2457 vs weakest positive 0.5878.
+        assert!(should_abstain(0.2457), "Q7-like score abstains");
+        assert!(!should_abstain(0.5878), "weakest positive passes");
         assert!(!should_abstain(ABSTAIN_THRESHOLD));
     }
 
