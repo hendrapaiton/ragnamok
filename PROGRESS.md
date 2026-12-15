@@ -1,10 +1,11 @@
 # PROGRESS — status terkini (baca ini dulu)
 
-Terakhir diperbarui: penataan ulang repo untuk mulai dari 0 (satu roadmap,
-docs/ bernomor urut, file pendukung agen dibuat baru), diikuti audit
-konsistensi dokumen & file agen dua putaran (S1–S9, B1–B3, lalu R1–R7)
-dan pin eksak plugin Superpowers (D59). Posisi eksekusi tidak berubah:
-Fase 0 belum dikerjakan.
+Terakhir diperbarui: 2026-12-15 — reset titik mulai dari 0 ditegaskan
+kembali: semua kotak centang status fase dan checklist Fase 0 tidak
+tercentang; posisi eksekusi mulai dari Fase 0, belum ada fase yang
+dikerjakan di checkout ini. (Penataan ulang repo D55/D56, audit
+konsistensi dokumen & file agen S1–S9/B1–B3/R1–R7, dan pin eksak plugin
+Superpowers D59 tetap tercatat di Log sesi.)
 
 ## Status fase
 
@@ -50,6 +51,9 @@ Kriteria tiap fase: `docs/04-roadmap.md`. Aturan kerja: `AGENTS.md`.
 - [ ] `scripts/verify.sh` hijau, lalu berhenti dan minta OK user
 
 ## Log sesi
+- 2026-12-15: Reset `PROGRESS.md` ditegaskan sebagai titik mulai dari 0
+  sebelum roadmap eksekusi ditampilkan; tidak ada fase yang ditandai
+  selesai di checkout ini.
 - Penataan ulang: roadmap `09` dilebur ke `04`; `docs/` dinomori ulang
   tanpa celah (06–10); `AGENTS.md`/`PROGRESS.md`/`README.md` dibuat baru
   sebagai titik mulai dari 0. Keputusan: D55/D56 di `docs/DECISIONS.md`.
