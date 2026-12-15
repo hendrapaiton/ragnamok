@@ -1,10 +1,8 @@
 # PROGRESS — status terkini (baca ini dulu)
 
-Terakhir diperbarui: 2026-12-15 — Fase 9 (jalur numerik XBRL) **selesai**:
-ketujuh soal numerik golden dijawab eksak dan deterministik dari instance
-XBRL tanpa LLM (7/7 di `--eval`); `verify.sh` hijau. Posisi eksekusi
-berhenti di gerbang Fase 9 menunggu OK user untuk pasca-Fase 9.
-(Reset titik mulai
+Terakhir diperbarui: 2026-12-15 — Pasca-Fase 9 irisan 1 (D38 OCR selektif +
+D41 SQLite store) **selesai**; `verify.sh` hijau. Berikutnya irisan 2:
+D42 retrieval dua tahap + holdout, menunggu OK user. (Reset titik mulai
 dari 0, penataan
 ulang repo D55/D56, audit konsistensi S1–S9/B1–B3/R1–R7, dan pin eksak
 plugin Superpowers D59 tetap tercatat di Log sesi.)
@@ -14,7 +12,7 @@ plugin Superpowers D59 tetap tercatat di Log sesi.)
 > **Baca status dalam dua lapis — jangan tertukar.**
 > - **Posisi kini (checkout ini): mulai dari 0.** Kotak centang di bawah
 >   adalah satu-satunya penanda progres eksekusi di checkout ini; saat ini
->   Fase 9 selesai, pasca-Fase 9 (D38–D52) belum dikerjakan.
+>   Pasca-Fase 9 irisan 1 (D38+D41) selesai; D42 dst. belum dikerjakan.
 > - **Status rujukan (`docs/04-roadmap.md`): keadaan akhir yang pernah
 >   dicapai proyek** sebelum repo ditata ulang untuk mulai dari 0
 >   (D55/D56) — perilaku sistem tercatat sampai D52, keputusan sampai D59.
@@ -44,8 +42,8 @@ plugin Superpowers D59 tetap tercatat di Log sesi.)
       sesi) *(rujukan: selesai)*
       ← berikutnya (pasca-Fase 9 bertahap), menunggu OK user
 
-Pasca-Fase 9 (D38–D52) hanya ada di roadmap rujukan *(selesai berurutan)*;
-di checkout ini menyusul setelah Fase 9.
+Pasca-Fase 9 (D38–D52) dikerjakan berurutan di checkout ini:
+irisan 1 D38+D41 selesai (lihat Log sesi); berikutnya D42.
 
 Kriteria tiap fase: `docs/04-roadmap.md`. Aturan kerja: `AGENTS.md`.
 
@@ -63,6 +61,18 @@ Kriteria tiap fase: `docs/04-roadmap.md`. Aturan kerja: `AGENTS.md`.
 - [x] `scripts/verify.sh` hijau, lalu berhenti dan minta OK user
 
 ## Log sesi
+- 2026-12-15: **Pasca-Fase 9 irisan 1 selesai (D38 + D41).** D38: OCR
+  selektif via `pdftoppm`+`tesseract` (5.5.0 terpasang di host; `ind+eng`
+  bila data bahasa tersedia) hanya untuk dokumen <10 halaman & <10 kata
+  hasil ekstraksi — selain itu tetap Failed terisolasi. Diterapkan di
+  jalur sync produksi (`extract_pages_for_chunking`); smoke live OCR
+  pada surat korpus hijau (`#[ignore]` test). D41: `src/store.rs`
+  SQLite+sqlite-vec (vec0, cosine), tanda tangan divalidasi saat dibuka,
+  migrasi sekali jalan dari `vectors.json` lama (11.893 vektor, DB
+  97 MB vs JSON 272 MB, artefak `.migrated` dibuang setelah eval
+  identik), batas KNN vec0 4096 di-clamp di `search`. Angka eval
+  tidak berubah (BM25 0,375/0,292; dense 0,250/0,297; XBRL 7/7).
+  `verify.sh` ALL GREEN. Berhenti sebelum irisan D42.
 - 2026-12-15: **Fase 9 selesai.** Parser XBRL streaming di `ingest.rs`
   (`zip` 2.6.1 deflate-only + `quick-xml` 0.42 — API 0.42 string-based:
   `read_event_into`, atribut `Cow<str>`; diverifikasi pada source crate).

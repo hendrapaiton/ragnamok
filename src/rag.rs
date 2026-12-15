@@ -150,12 +150,10 @@ impl HttpMiddleware for InjectInputType {
     }
 }
 
-/// Cache signature (D19): vectors are only reusable when model, prefix
-/// version, and dimension all match.
-pub fn cache_signature(model: &str, dim: usize) -> String {
-    format!("{model}|{PREFIX_VERSION}|{dim}")
-}
-
+/// Legacy JSON vector cache (pre-D41, Fase 3 era). Import-only: when the
+/// SQLite store is first created, a still-valid legacy file is migrated
+/// into it and renamed aside — vectors are never re-embedded for the
+/// migration itself.
 #[derive(Serialize, Deserialize)]
 pub struct VectorCache {
     pub model: String,
@@ -165,13 +163,8 @@ pub struct VectorCache {
 }
 
 impl VectorCache {
-    pub fn signature(&self) -> String {
-        cache_signature(&self.model, self.dim)
-    }
-
-    /// Load and validate against the expected model (D19). A missing,
-    /// unparsable, or stale cache yields `None` (caller rebuilds) — never
-    /// silently reused. Mixed dimensions are also rejected.
+    /// Load and validate a legacy cache against the expected model (D19).
+    /// Missing, unparsable, or stale files yield `None`.
     pub fn load(path: &Path, expected_model: &str) -> Option<VectorCache> {
         let raw = std::fs::read_to_string(path).ok()?;
         let cache: VectorCache = serde_json::from_str(&raw).ok()?;
@@ -184,10 +177,6 @@ impl VectorCache {
             return None;
         }
         Some(cache)
-    }
-
-    pub fn save(&self, path: &Path) -> Result<()> {
-        save_json(path, self, "vector cache")
     }
 }
 
@@ -280,41 +269,6 @@ pub async fn embed_query(config: &Config, query: &str) -> Result<Vec<f64>> {
         .await
         .with_context(|| format!("embedding query: {query}"))?;
     Ok(embedding.vec)
-}
-
-/// Cosine similarity; 0.0 for zero or mismatched-length vectors.
-pub fn cosine(a: &[f64], b: &[f64]) -> f64 {
-    if a.len() != b.len() || a.is_empty() {
-        return 0.0;
-    }
-    let mut dot = 0.0;
-    let mut na = 0.0;
-    let mut nb = 0.0;
-    for (x, y) in a.iter().zip(b) {
-        dot += x * y;
-        na += x * x;
-        nb += y * y;
-    }
-    if na == 0.0 || nb == 0.0 {
-        return 0.0;
-    }
-    dot / (na.sqrt() * nb.sqrt())
-}
-
-/// Exact brute-force dense search over chunks that have a vector.
-/// Returns `(chunk_index, cosine)` descending, ties by chunk index.
-pub fn dense_search(
-    query_vec: &[f64],
-    chunks: &[Chunk],
-    vectors: &HashMap<String, Vec<f64>>,
-) -> Vec<(usize, f64)> {
-    let mut hits: Vec<(usize, f64)> = chunks
-        .iter()
-        .enumerate()
-        .filter_map(|(i, c)| vectors.get(&c.chunk_id).map(|v| (i, cosine(query_vec, v))))
-        .collect();
-    hits.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    hits
 }
 
 /// Abstain threshold from calibration scores: midpoint between the weakest
@@ -441,56 +395,81 @@ pub async fn answer_with_context(config: &Config, prompt: &str) -> Result<String
     Err(anyhow::anyhow!("chat prompt failed"))
 }
 
-/// Ensure every chunk has a vector: load the validated cache, prune
-/// vectors of chunks that no longer exist (chunker changes supersede ids;
-/// the manifest is the source of truth), embed only the missing chunks'
-/// embedded texts, persist. Returns (cache, newly embedded count).
+/// Ensure every chunk has a vector in the SQLite store (D41): validate the
+/// stored signature (model/prefix) on open, migrate a still-valid legacy
+/// JSON cache on first creation, prune superseded ids (the manifest is
+/// the source of truth), then embed only the missing chunks. Returns
+/// (store, newly embedded count); migrated vectors do not count as newly.
 pub async fn ensure_vectors(
     config: &Config,
     chunks: &[Chunk],
-    cache_path: &Path,
-) -> Result<(VectorCache, usize)> {
-    let mut cache = VectorCache::load(cache_path, &config.embed_model).unwrap_or(VectorCache {
-        model: config.embed_model.clone(),
-        prefix_version: PREFIX_VERSION,
-        dim: 0,
-        vectors: HashMap::new(),
-    });
+    db_path: &Path,
+) -> Result<(crate::store::VectorStore, usize)> {
+    use crate::store::{VectorInfo, VectorStore};
+    let store = VectorStore::open(db_path)?;
+    let existing = store.info()?;
+    let valid = matches!(
+        &existing,
+        Some(info)
+            if info.model == config.embed_model && info.prefix_version == PREFIX_VERSION
+    );
+    if !valid && existing.is_some() {
+        eprintln!("warning: vector store stale (model/prefix mismatch), rebuilding");
+    }
+    let mut needs_init = !valid;
+    if needs_init {
+        if let Some(legacy) = VectorCache::load(&default_cache_path(), &config.embed_model) {
+            store.reset(&VectorInfo {
+                model: config.embed_model.clone(),
+                prefix_version: PREFIX_VERSION,
+                dim: legacy.dim,
+            })?;
+            for (id, vec) in &legacy.vectors {
+                store.upsert(id, vec)?;
+            }
+            let migrated_path = default_cache_path().with_extension("json.migrated");
+            let _ = std::fs::rename(default_cache_path(), &migrated_path);
+            eprintln!(
+                "migrated {} vectors from legacy JSON cache into SQLite store",
+                legacy.vectors.len()
+            );
+            needs_init = false;
+        }
+    }
     let current_ids: std::collections::HashSet<&str> =
         chunks.iter().map(|c| c.chunk_id.as_str()).collect();
-    let before_prune = cache.vectors.len();
-    cache
-        .vectors
-        .retain(|id, _| current_ids.contains(id.as_str()));
-    let pruned = before_prune - cache.vectors.len();
+    store.prune_except(&current_ids)?;
+    let have = store.ids()?;
     let missing: Vec<&Chunk> = chunks
         .iter()
-        .filter(|c| !cache.vectors.contains_key(&c.chunk_id))
+        .filter(|c| !have.contains(&c.chunk_id))
         .collect();
     let newly = missing.len();
     if newly > 0 {
         let texts: Vec<String> = missing.iter().map(|c| c.embedded_text()).collect();
         let vectors = embed_texts(config, &texts).await?;
+        let dim = vectors
+            .first()
+            .map(|v| v.len())
+            .context("provider returned no vectors")?;
+        if needs_init {
+            store.reset(&VectorInfo {
+                model: config.embed_model.clone(),
+                prefix_version: PREFIX_VERSION,
+                dim,
+            })?;
+        }
         for (chunk, vec) in missing.iter().zip(vectors) {
-            if cache.dim == 0 {
-                cache.dim = vec.len();
-            } else if vec.len() != cache.dim {
+            if vec.len() != dim {
                 anyhow::bail!(
-                    "provider returned inconsistent dimensions: {} vs {}",
-                    vec.len(),
-                    cache.dim
+                    "provider returned inconsistent dimensions: {} vs {dim}",
+                    vec.len()
                 );
             }
-            cache.vectors.insert(chunk.chunk_id.clone(), vec);
+            store.upsert(&chunk.chunk_id, &vec)?;
         }
-        if cache.dim == 0 {
-            anyhow::bail!("provider returned no vectors");
-        }
-        cache.save(cache_path)?;
-    } else if pruned > 0 {
-        cache.save(cache_path)?;
     }
-    Ok((cache, newly))
+    Ok((store, newly))
 }
 
 // ---- Fase 6 corpus manifest sync (D31) + read-only ask load (D40) ----
@@ -1147,38 +1126,13 @@ mod tests {
     }
 
     #[test]
-    fn cosine_properties() {
-        assert!((cosine(&[1.0, 0.0], &[1.0, 0.0]) - 1.0).abs() < 1e-9);
-        assert!(cosine(&[1.0, 0.0], &[0.0, 1.0]).abs() < 1e-9);
-        assert!((cosine(&[1.0, 0.0], &[-1.0, 0.0]) + 1.0).abs() < 1e-9);
-        assert_eq!(cosine(&[1.0], &[1.0, 2.0]), 0.0);
-        assert_eq!(cosine(&[0.0, 0.0], &[1.0, 0.0]), 0.0);
-    }
-
-    #[test]
-    fn dense_search_ranks_and_skips_missing_vectors() {
-        let chunks = vec![chunk("a", "x"), chunk("b", "y"), chunk("c", "z")];
-        let mut vectors = HashMap::new();
-        vectors.insert("a".to_string(), vec![0.0, 1.0]);
-        vectors.insert("b".to_string(), vec![1.0, 0.0]);
-        // "c" has no vector and must not appear.
-        let hits = dense_search(&[1.0, 0.1], &chunks, &vectors);
-        assert_eq!(hits.first().map(|h| h.0), Some(1));
-        assert!(hits.iter().all(|h| h.0 != 2));
-    }
-
-    #[test]
     fn calibration_is_midpoint_of_weakest_positive_and_negative() {
         let t = calibrate_threshold(&[0.9, 0.6, 0.8], 0.2);
         assert!((t - 0.4).abs() < 1e-9);
     }
 
     #[test]
-    fn cache_signature_and_validation() {
-        assert_eq!(
-            cache_signature("m", 2048),
-            format!("m|{PREFIX_VERSION}|2048")
-        );
+    fn legacy_cache_validation() {
         let dir = std::env::temp_dir().join(format!("idx-rag-cache-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("vectors.json");
@@ -1190,7 +1144,8 @@ mod tests {
             dim: 2,
             vectors,
         };
-        good.save(&path).expect("save");
+        std::fs::write(&path, serde_json::to_string(&good).expect("serialize"))
+            .expect("write legacy");
         assert!(VectorCache::load(&path, "m").is_some());
         assert!(
             VectorCache::load(&path, "other-model").is_none(),
@@ -1363,39 +1318,37 @@ mod tests {
 
     #[tokio::test]
     async fn ensure_vectors_prunes_stale_ids_offline() {
-        // Fase 8: chunker changes supersede chunk ids; the cache must not
-        // grow without bound. Seed a cache with one stale id and ensure
-        // pruning drops it without any provider call (nothing missing).
+        // D41: seed the SQLite store with one stale id; ensure_vectors must
+        // prune it without any provider call (nothing missing).
         let dir = std::env::temp_dir().join(format!("idx-rag-prune-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
-        let path = dir.join("vectors.json");
+        let path = dir.join("vectors.db");
         let config = Config {
             api_key: "key".to_string(),
             base_url: DEFAULT_BASE_URL.to_string(),
             embed_model: "m".to_string(),
             chat_model: DEFAULT_CHAT_MODEL.to_string(),
         };
-        let mut vectors = HashMap::new();
-        vectors.insert("a".to_string(), vec![1.0, 0.0]);
-        vectors.insert("b".to_string(), vec![0.0, 1.0]);
-        vectors.insert("stale".to_string(), vec![9.0, 9.0]);
-        VectorCache {
-            model: "m".to_string(),
-            prefix_version: PREFIX_VERSION,
-            dim: 2,
-            vectors,
-        }
-        .save(&path)
-        .expect("seed cache");
+        let store = crate::store::VectorStore::open(&path).expect("open store");
+        store
+            .reset(&crate::store::VectorInfo {
+                model: "m".to_string(),
+                prefix_version: PREFIX_VERSION,
+                dim: 2,
+            })
+            .expect("seed schema");
+        store.upsert("a", &[1.0, 0.0]).expect("upsert a");
+        store.upsert("b", &[0.0, 1.0]).expect("upsert b");
+        store.upsert("stale", &[9.0, 9.0]).expect("upsert stale");
+        drop(store);
         let chunks = vec![chunk("a", "x"), chunk("b", "y")];
-        let (cache, newly) = ensure_vectors(&config, &chunks, &path)
+        let (store, newly) = ensure_vectors(&config, &chunks, &path)
             .await
             .expect("ensure offline");
         assert_eq!(newly, 0);
-        assert_eq!(cache.vectors.len(), 2);
-        assert!(!cache.vectors.contains_key("stale"));
-        let reloaded = VectorCache::load(&path, "m").expect("persisted prune");
-        assert_eq!(reloaded.vectors.len(), 2);
+        assert_eq!(store.count().expect("count"), 2);
+        let ids = store.ids().expect("ids");
+        assert!(!ids.contains("stale"));
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 

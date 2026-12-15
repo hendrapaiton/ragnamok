@@ -108,6 +108,19 @@ dipertahankan agar rujukan silang di dokumen lain tetap sah.
   BM25. Threshold abstain dikalibrasi ulang: (0,5384; 0,2457) → **0,3921**.
   `ensure_vectors` kini memangkas vektor id basi dari cache (manifest
   adalah sumber kebenaran; sejak Fase 8 cache adalah 11.893 tepat).
+- **D66 Pasca-Fase 9 irisan 1 (D38+D41)** — OCR selektif (D38) terpasang:
+  dokumen <10 halaman & <10 kata hasil ekstraksi jatuh ke OCR
+  `pdftoppm`+`tesseract` (`ind+eng` bila tersedia); selain itu tetap
+  `Failed` terisolasi, tanpa OCR massal. Vector store pindah ke
+  SQLite+sqlite-vec (`src/store.rs`, D41): skema vec0
+  `float[dim] distance_metric=cosine`, meta bertanda tangan
+  model|prefix|dim divalidasi saat dibuka, migrasi sekali jalan dari
+  cache JSON lama (rename `.json.migrated`, lalu dibuang) — 11.893
+  vektor termigrasi tanpa re-embed, DB 97 MB vs JSON 272 MB, angka
+  dense/eval identik (f32 storage). Batas KNN vec0 4096/query di-clamp
+  di `VectorStore::search`. Cache JSON pensiun sebagai sumber kebenaran
+  (tersisa hanya jalur impor migrasi). Dependensi: `rusqlite =0.32`
+  bundled + `sqlite-vec =0.1.9` sesuai D41.
 
 ## Data & korpus
 - **D4 Prefix metadata** — teks embed selalu `[doc_id | title | section] text`;

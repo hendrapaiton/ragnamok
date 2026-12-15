@@ -2,6 +2,7 @@ mod eval;
 mod ingest;
 mod rag;
 mod retrieval;
+mod store;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
@@ -186,14 +187,17 @@ async fn main() -> anyhow::Result<()> {
                     return Ok(());
                 }
                 let config = rag::Config::from_env()?;
-                let (cache, newly) =
-                    rag::ensure_vectors(&config, &chunks, &rag::default_cache_path()).await?;
+                let (store, newly) =
+                    rag::ensure_vectors(&config, &chunks, &store::VectorStore::default_db_path())
+                        .await?;
+                let info = store.info()?;
                 println!(
                     "ingest: {} chunk, {newly} vektor baru, total {} (dim {}, signature {})",
                     chunks.len(),
-                    cache.vectors.len(),
-                    cache.dim,
-                    cache.signature()
+                    store.count()?,
+                    info.as_ref().map(|i| i.dim).unwrap_or(0),
+                    info.map(|i| i.signature())
+                        .unwrap_or_else(|| "-".to_string())
                 );
             }
         }
@@ -235,13 +239,19 @@ async fn main() -> anyhow::Result<()> {
                             println!("dense: pending — {e:#}");
                         }
                         Ok(config) => {
-                            let (cache, newly) =
-                                rag::ensure_vectors(&config, &chunks, &rag::default_cache_path())
-                                    .await?;
+                            let (store, newly) = rag::ensure_vectors(
+                                &config,
+                                &chunks,
+                                &store::VectorStore::default_db_path(),
+                            )
+                            .await?;
                             println!(
                                 "dense ({} vektor, {newly} baru, signature {}):",
-                                cache.vectors.len(),
-                                cache.signature()
+                                store.count()?,
+                                store
+                                    .info()?
+                                    .map(|i| i.signature())
+                                    .unwrap_or_else(|| "-".to_string())
                             );
                             let mut rankings: std::collections::HashMap<&str, Vec<String>> =
                                 std::collections::HashMap::new();
@@ -249,7 +259,7 @@ async fn main() -> anyhow::Result<()> {
                             let mut negative_best = 0.0f64;
                             for q in eval::GOLDEN {
                                 let qv = rag::embed_query(&config, q.question).await?;
-                                let hits = rag::dense_search(&qv, &chunks, &cache.vectors);
+                                let hits = store.search(&qv, chunks.len())?;
                                 let best = hits.first().map(|h| h.1).unwrap_or(0.0);
                                 if q.needle.is_some() {
                                     positive_best.push(best);
@@ -258,9 +268,7 @@ async fn main() -> anyhow::Result<()> {
                                 }
                                 rankings.insert(
                                     q.question,
-                                    hits.iter()
-                                        .map(|(i, _)| chunks[*i].chunk_id.clone())
-                                        .collect(),
+                                    hits.iter().map(|(id, _)| id.clone()).collect(),
                                 );
                             }
                             let dreport = eval::evaluate(&chunks, |q| {
@@ -328,13 +336,18 @@ async fn main() -> anyhow::Result<()> {
                     std::path::Path::new(corpus_dir),
                     &rag::default_manifest_path(),
                 )?;
-                let (cache, _) =
-                    rag::ensure_vectors(&config, &chunks, &rag::default_cache_path()).await?;
+                let (store, _) =
+                    rag::ensure_vectors(&config, &chunks, &store::VectorStore::default_db_path())
+                        .await?;
                 let qv = rag::embed_query(&config, question).await?;
-                let hits = rag::dense_search(&qv, &chunks, &cache.vectors);
+                let hits = store.search(&qv, 5)?;
+                let by_id: std::collections::HashMap<&str, &ingest::Chunk> =
+                    chunks.iter().map(|c| (c.chunk_id.as_str(), c)).collect();
                 println!("top {} dense untuk: {question}", hits.len().min(5));
-                for (i, score) in hits.iter().take(5) {
-                    let c = &chunks[*i];
+                for (id, score) in hits.iter().take(5) {
+                    let Some(c) = by_id.get(id.as_str()) else {
+                        continue;
+                    };
                     println!(
                         "  {:.4}  {} hal. {}  section={:?}\n    {}",
                         score,
@@ -367,13 +380,11 @@ async fn main() -> anyhow::Result<()> {
                     std::path::Path::new(corpus_dir),
                     &rag::default_manifest_path(),
                 )?;
-                let (cache, _) =
-                    rag::ensure_vectors(&config, &chunks, &rag::default_cache_path()).await?;
+                let (store, _) =
+                    rag::ensure_vectors(&config, &chunks, &store::VectorStore::default_db_path())
+                        .await?;
                 let qv = rag::embed_query(&config, question).await?;
-                let best_dense = rag::dense_search(&qv, &chunks, &cache.vectors)
-                    .first()
-                    .map(|h| h.1)
-                    .unwrap_or(0.0);
+                let best_dense = store.search(&qv, 1)?.first().map(|h| h.1).unwrap_or(0.0);
                 if rag::should_abstain(best_dense) {
                     println!("Tidak ada di dokumen.");
                     return Ok(());
