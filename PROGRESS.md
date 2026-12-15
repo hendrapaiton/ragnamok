@@ -1,10 +1,10 @@
 # PROGRESS — status terkini (baca ini dulu)
 
-Terakhir diperbarui: 2026-12-15 — Fase 7 (tuning retrieval IDX) **berhenti
-di gerbangnya**: judul perusahaan memperbaiki kedua metode (BM25 MRR
-0,233; dense recall@3 0,250) tetapi gerbang 0,50 tidak tercapai (D64);
-`verify.sh` hijau. Posisi eksekusi berhenti menunggu OK user untuk Fase 8.
-(Reset titik mulai
+Terakhir diperbarui: 2026-12-15 — Fase 8 (halaman tabel) **berhenti di
+gerbangnya**: seleksi per halaman campuran @0,12 menaikkan BM25 ke
+recall@3 0,375 (terbaik sejauh ini) tetapi gerbang 0,50 tetap tidak
+tercapai (D65); `verify.sh` hijau. Berikutnya jalur XBRL (Fase 9)
+menunggu OK user. (Reset titik mulai
 dari 0, penataan
 ulang repo D55/D56, audit konsistensi S1–S9/B1–B3/R1–R7, dan pin eksak
 plugin Superpowers D59 tetap tercatat di Log sesi.)
@@ -14,7 +14,7 @@ plugin Superpowers D59 tetap tercatat di Log sesi.)
 > **Baca status dalam dua lapis — jangan tertukar.**
 > - **Posisi kini (checkout ini): mulai dari 0.** Kotak centang di bawah
 >   adalah satu-satunya penanda progres eksekusi di checkout ini; saat ini
->   Fase 7 berhenti di gerbang (0,250 < 0,50), Fase 8 belum dikerjakan.
+>   Fase 8 berhenti di gerbang (terbaik 0,375 < 0,50), Fase 9 belum dikerjakan.
 > - **Status rujukan (`docs/04-roadmap.md`): keadaan akhir yang pernah
 >   dicapai proyek** sebelum repo ditata ulang untuk mulai dari 0
 >   (D55/D56) — perilaku sistem tercatat sampai D52, keputusan sampai D59.
@@ -38,9 +38,10 @@ plugin Superpowers D59 tetap tercatat di Log sesi.)
       (lihat Log sesi) *(rujukan: selesai)*
 - [x] Fase 7: Tuning retrieval korpus IDX — **berhenti di gerbang**
       (lihat Log sesi; rujukan: berhenti di gerbang)
-- [ ] Fase 8: Halaman tabel *(rujukan: berhenti di gerbang)*
-      ← berikutnya, menunggu OK user
+- [x] Fase 8: Halaman tabel — **berhenti di gerbang** (lihat Log sesi;
+      rujukan: berhenti di gerbang)
 - [ ] Fase 9: Jalur numerik XBRL *(rujukan: selesai)*
+      ← berikutnya, menunggu OK user
 
 Pasca-Fase 9 (D38–D52) hanya ada di roadmap rujukan *(selesai berurutan)*;
 di checkout ini menyusul setelah Fase 9.
@@ -61,6 +62,21 @@ Kriteria tiap fase: `docs/04-roadmap.md`. Aturan kerja: `AGENTS.md`.
 - [x] `scripts/verify.sh` hijau, lalu berhenti dan minta OK user
 
 ## Log sesi
+- 2026-12-15: **Fase 8 berhenti di gerbang (campuran dipertahankan).**
+  Seleksi ekstraksi per halaman (`read_pdf_mixed`, kini jalur sync;
+  `CHUNKER_VERSION=3`): halaman dengan rasio token numerik ≥ ambang pada
+  teks plain memakai plain, lainnya kolom koordinat. Sweep BM25
+  (sync ulang per ambang): 0,15 → 0,375/0,268 (11.713 chunk); **0,12 →
+  0,375/0,292** (11.893); 0,08 → 0,375/0,286 (12.129); kolom-murni
+  Fase 7: 0,250/0,233. Diadopsi **0,12**. Dense pada 0,12 (3.897 vektor
+  baru, 5m44s): recall@3 tetap 0,250, MRR 0,214→**0,297**. **Gerbang
+  0,50 tidak tercapai** — berhenti di gerbang seperti referensi D35,
+  numerik diteruskan ke jalur XBRL Fase 9. Campuran dipertahankan
+  (dominan di kedua metode), konteks tetap BM25, threshold abstain
+  dikalibrasi ulang (0,5384; 0,2457) → **0,3921**. `ensure_vectors` kini
+  memangkas vektor id basi dari cache (terbukti live: 14.968→11.893
+  tepat, tersimpan). Tes baru: rasio numerik, ekstraksi campuran,
+  prune offline. `verify.sh` ALL GREEN. Berhenti di gerbang Fase 8.
 - 2026-12-15: **Fase 7 berhenti di gerbang (0,50 tidak tercapai).**
   Perubahan yang diuji: judul sampul kini nama perusahaan (`PT … Tbk`,
   dipotong tepat setelah “Tbk”) — `extract_title` v2 + `CHUNKER_VERSION

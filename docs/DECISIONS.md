@@ -94,6 +94,20 @@ dipertahankan agar rujukan silang di dokumen lain tetap sah.
   untuk distribusi prefix-v2: midpoint (0,5878; 0,2457) = **0,4167**,
   menggantikan 0,3759 Fase 3. Chunk 1200→500 tidak diulang: chunker
   proyek ini sudah 500 sejak Fase 2 (titik akhir historis D33).
+- **D65 Hasil Fase 8 (berhenti di gerbang, campuran dipertahankan)** —
+  seleksi ekstraksi per halaman: halaman bertipe tabel (rasio token
+  numerik ≥ ambang pada teks plain) memakai ekstraksi plain, lainnya
+  kolom koordinat (`read_pdf_mixed`, `CHUNKER_VERSION=3`). Sweep BM25
+  pada pipeline kini: ambang 0,15 → recall@3 0,375/MRR 0,268; **0,12 →
+  0,375/0,292**; 0,08 → 0,375/0,286 (kolom-murni Fase 7: 0,250/0,233).
+  Diadopsi **0,12** (MRR terbaik; selisih dari 0,08 dalam derau satu
+  peringkat). Dense pada 0,12: recall@3 tetap 0,250, MRR 0,214→**0,297**.
+  Gerbang 0,50 tetap tidak tercapai — fase berhenti di gerbangnya dan
+  pekerjaan numerik diteruskan ke spike/jalur XBRL (Fase 9, D36/D37).
+  Campuran **dipertahankan** (dominan pada kedua metode). Konteks tetap
+  BM25. Threshold abstain dikalibrasi ulang: (0,5384; 0,2457) → **0,3921**.
+  `ensure_vectors` kini memangkas vektor id basi dari cache (manifest
+  adalah sumber kebenaran; sejak Fase 8 cache adalah 11.893 tepat).
 
 ## Data & korpus
 - **D4 Prefix metadata** — teks embed selalu `[doc_id | title | section] text`;

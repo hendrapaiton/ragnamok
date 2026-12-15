@@ -141,13 +141,74 @@ pub fn read_pdf_columns(path: &Path) -> Result<Vec<PageText>> {
         .collect())
 }
 
+/// Fraction of whitespace tokens that look numeric: at least one digit and
+/// no letters (digits plus separators/brackets only). Table pages in
+/// financial statements score high; prose pages score near zero.
+pub fn numeric_ratio(text: &str) -> f64 {
+    let toks: Vec<&str> = text.split_whitespace().collect();
+    if toks.is_empty() {
+        return 0.0;
+    }
+    let numeric = toks
+        .iter()
+        .filter(|t| {
+            let mut has_digit = false;
+            let mut ok = true;
+            for c in t.chars() {
+                if c.is_ascii_digit() {
+                    has_digit = true;
+                } else if !matches!(c, '.' | ',' | '(' | ')' | '-' | ':' | '%') {
+                    ok = false;
+                    break;
+                }
+            }
+            has_digit && ok
+        })
+        .count();
+    numeric as f64 / toks.len() as f64
+}
+
+/// Mixed extraction (Fase 8/D35): plain text for table pages (numeric
+/// ratio >= `threshold`), coordinate columns everywhere else.
+pub fn read_pdf_mixed_with(path: &Path, threshold: f64) -> Result<Vec<PageText>> {
+    let plain_texts: Vec<String> = read_pdf(path)?.into_iter().map(|p| p.text).collect();
+    let columns = read_pdf_columns(path)?;
+    Ok(columns
+        .into_iter()
+        .enumerate()
+        .map(|(i, col)| {
+            let plain = plain_texts.get(i).map(String::as_str).unwrap_or("");
+            if numeric_ratio(plain) >= threshold {
+                PageText {
+                    page: col.page,
+                    text: plain.to_string(),
+                }
+            } else {
+                col
+            }
+        })
+        .collect())
+}
+
+/// Mixed extraction with the adopted `TABLE_NUMERIC_RATIO` threshold.
+pub fn read_pdf_mixed(path: &Path) -> Result<Vec<PageText>> {
+    read_pdf_mixed_with(path, TABLE_NUMERIC_RATIO)
+}
+
 /// Maximum chunk size in characters (D33).
 pub const MAX_CHARS: usize = 500;
 
 /// Chunker algorithm version (D31/D19): bump whenever chunking changes so
 /// manifest entries built by older logic are reprocessed on sync.
 /// v2 (Fase 7): title comes from the company name (`PT … Tbk`) when present.
-pub const CHUNKER_VERSION: u32 = 2;
+/// v3 (Fase 8): per-page extraction selection (plain for table pages).
+pub const CHUNKER_VERSION: u32 = 3;
+
+/// Numeric-token ratio at or above which a page counts as a table page and
+/// uses plain extraction. D35's sweep adopted 0.08 on the old pipeline;
+/// the Fase 8 re-sweep on this chunker/tokenizer measured best BM25 MRR
+/// at 0.12 (0.15: 0.268, 0.12: 0.292, 0.08: 0.286; columns-only: 0.233).
+pub const TABLE_NUMERIC_RATIO: f64 = 0.12;
 
 /// One chunk of a document with its provenance metadata (contract in
 /// `docs/01-architecture.md`).
@@ -727,6 +788,27 @@ mod tests {
             extract_title(&pages, "x.pdf"),
             "Perusahaan Perseroan (Persero) PT Telekomunikasi Indonesia Tbk"
         );
+    }
+
+    #[test]
+    fn numeric_ratio_rules() {
+        assert_eq!(numeric_ratio(""), 0.0);
+        assert!(numeric_ratio("total aset 1.533.763.445 299.546 juta") >= 0.4);
+        assert!(
+            numeric_ratio(
+                "laporan keuangan konsolidasian untuk periode yang berakhir pada tanggal tersebut"
+            ) < 0.08
+        );
+        assert_eq!(numeric_ratio("satu 2 tiga 4"), 0.5);
+    }
+
+    #[test]
+    fn mixed_extraction_reads_sample() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/IDX_Financial_Statements");
+        let path = dir.join("TLKM_Surat_Pernyataan_Q1.pdf");
+        let pages = read_pdf_mixed(&path).expect("mixed extraction succeeds");
+        assert_eq!(pages.len(), 1);
+        assert!(pages[0].text.split_whitespace().count() > 10);
     }
 
     #[test]

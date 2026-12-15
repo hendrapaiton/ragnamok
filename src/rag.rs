@@ -34,12 +34,12 @@ pub const DEFAULT_BASE_URL: &str = "https://integrate.api.nvidia.com/v1";
 pub const DEFAULT_EMBED_MODEL: &str = "nvidia/nemotron-3.5-embed-1b";
 pub const DEFAULT_CHAT_MODEL: &str = "z-ai/glm-5.3-flash";
 
-/// Dense-score abstain threshold. Fase 3 calibration (prefix v1): weakest
-/// positive 0.5039 vs Q7 0.2479 → 0.3759. Recalibrated in Fase 7 for the
-/// prefix-v2 pipeline (company-name titles): weakest positive 0.5878 vs
-/// Q7 0.2457 → midpoint 0.4167. (The later D48 value 0.37 belongs to the
-/// two-stage pipeline, a different distribution.)
-pub const ABSTAIN_THRESHOLD: f64 = 0.4167;
+/// Dense-score abstain threshold, recalibrated per pipeline change:
+/// Fase 3 (prefix v1): (0.5039, 0.2479) → 0.3759; Fase 7 (prefix v2):
+/// (0.5878, 0.2457) → 0.4167; Fase 8 (mixed extraction): weakest positive
+/// 0.5384 vs Q7 0.2457 → midpoint 0.3921. (The later D48 value 0.37 belongs
+/// to the two-stage pipeline, a different distribution.)
+pub const ABSTAIN_THRESHOLD: f64 = 0.3921;
 
 /// How many BM25 chunks form the answer context (Fase 4 strategy D28:
 /// BM25 context, dense score as abstain gate).
@@ -441,9 +441,10 @@ pub async fn answer_with_context(config: &Config, prompt: &str) -> Result<String
     Err(anyhow::anyhow!("chat prompt failed"))
 }
 
-/// Ensure every chunk has a vector: load the validated cache, embed only
-/// the missing chunks' embedded texts, persist. Returns (cache, newly
-/// embedded count).
+/// Ensure every chunk has a vector: load the validated cache, prune
+/// vectors of chunks that no longer exist (chunker changes supersede ids;
+/// the manifest is the source of truth), embed only the missing chunks'
+/// embedded texts, persist. Returns (cache, newly embedded count).
 pub async fn ensure_vectors(
     config: &Config,
     chunks: &[Chunk],
@@ -455,6 +456,13 @@ pub async fn ensure_vectors(
         dim: 0,
         vectors: HashMap::new(),
     });
+    let current_ids: std::collections::HashSet<&str> =
+        chunks.iter().map(|c| c.chunk_id.as_str()).collect();
+    let before_prune = cache.vectors.len();
+    cache
+        .vectors
+        .retain(|id, _| current_ids.contains(id.as_str()));
+    let pruned = before_prune - cache.vectors.len();
     let missing: Vec<&Chunk> = chunks
         .iter()
         .filter(|c| !cache.vectors.contains_key(&c.chunk_id))
@@ -478,6 +486,8 @@ pub async fn ensure_vectors(
         if cache.dim == 0 {
             anyhow::bail!("provider returned no vectors");
         }
+        cache.save(cache_path)?;
+    } else if pruned > 0 {
         cache.save(cache_path)?;
     }
     Ok((cache, newly))
@@ -612,7 +622,7 @@ pub fn sync_corpus(dir: &Path, manifest_path: &Path) -> Result<(Manifest, SyncRe
             continue;
         }
         let file = file_name_of(&path);
-        let processed = crate::ingest::read_pdf_columns(&path).map(|pages| {
+        let processed = crate::ingest::read_pdf_mixed(&path).map(|pages| {
             let title = crate::ingest::extract_title(&pages, &file);
             let chunks = crate::ingest::chunk_document(&doc_id, &title, &file, &pages);
             (title, chunks)
@@ -796,9 +806,9 @@ mod tests {
 
     #[test]
     fn abstain_gate_uses_calibrated_threshold() {
-        // Fase 7 recalibration (prefix v2): Q7 0.2457 vs weakest positive 0.5878.
+        // Fase 8 recalibration (mixed extraction): Q7 0.2457 vs weakest positive 0.5384.
         assert!(should_abstain(0.2457), "Q7-like score abstains");
-        assert!(!should_abstain(0.5878), "weakest positive passes");
+        assert!(!should_abstain(0.5384), "weakest positive passes");
         assert!(!should_abstain(ABSTAIN_THRESHOLD));
     }
 
@@ -928,6 +938,44 @@ mod tests {
             .iter()
             .all(|c| c.doc_id == "TLKM_Surat_Pernyataan_Q1.pdf"));
         std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn ensure_vectors_prunes_stale_ids_offline() {
+        // Fase 8: chunker changes supersede chunk ids; the cache must not
+        // grow without bound. Seed a cache with one stale id and ensure
+        // pruning drops it without any provider call (nothing missing).
+        let dir = std::env::temp_dir().join(format!("idx-rag-prune-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("vectors.json");
+        let config = Config {
+            api_key: "key".to_string(),
+            base_url: DEFAULT_BASE_URL.to_string(),
+            embed_model: "m".to_string(),
+            chat_model: DEFAULT_CHAT_MODEL.to_string(),
+        };
+        let mut vectors = HashMap::new();
+        vectors.insert("a".to_string(), vec![1.0, 0.0]);
+        vectors.insert("b".to_string(), vec![0.0, 1.0]);
+        vectors.insert("stale".to_string(), vec![9.0, 9.0]);
+        VectorCache {
+            model: "m".to_string(),
+            prefix_version: PREFIX_VERSION,
+            dim: 2,
+            vectors,
+        }
+        .save(&path)
+        .expect("seed cache");
+        let chunks = vec![chunk("a", "x"), chunk("b", "y")];
+        let (cache, newly) = ensure_vectors(&config, &chunks, &path)
+            .await
+            .expect("ensure offline");
+        assert_eq!(newly, 0);
+        assert_eq!(cache.vectors.len(), 2);
+        assert!(!cache.vectors.contains_key("stale"));
+        let reloaded = VectorCache::load(&path, "m").expect("persisted prune");
+        assert_eq!(reloaded.vectors.len(), 2);
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     /// Live provider check (D9: nemotron-3.5-embed-1b is 2048d). Ignored by
