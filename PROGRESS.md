@@ -1,18 +1,17 @@
 # PROGRESS — status terkini (baca ini dulu)
 
-Terakhir diperbarui: 2026-12-15 — reset titik mulai dari 0 ditegaskan
-kembali: semua kotak centang status fase dan checklist Fase 0 tidak
-tercentang; posisi eksekusi mulai dari Fase 0, belum ada fase yang
-dikerjakan di checkout ini. (Penataan ulang repo D55/D56, audit
-konsistensi dokumen & file agen S1–S9/B1–B3/R1–R7, dan pin eksak plugin
-Superpowers D59 tetap tercatat di Log sesi.)
+Terakhir diperbarui: 2026-12-15 — Fase 0 (scaffold) selesai dan
+`scripts/verify.sh` hijau penuh; posisi eksekusi berhenti di gerbang
+Fase 0 menunggu OK user untuk Fase 1. (Reset titik mulai dari 0, penataan
+ulang repo D55/D56, audit konsistensi S1–S9/B1–B3/R1–R7, dan pin eksak
+plugin Superpowers D59 tetap tercatat di Log sesi.)
 
 ## Status fase
 
 > **Baca status dalam dua lapis — jangan tertukar.**
 > - **Posisi kini (checkout ini): mulai dari 0.** Kotak centang di bawah
 >   adalah satu-satunya penanda progres eksekusi di checkout ini; saat ini
->   Fase 0 belum dikerjakan.
+>   Fase 0 selesai, Fase 1 belum dikerjakan (menunggu OK user).
 > - **Status rujukan (`docs/04-roadmap.md`): keadaan akhir yang pernah
 >   dicapai proyek** sebelum repo ditata ulang untuk mulai dari 0
 >   (D55/D56) — perilaku sistem tercatat sampai D52, keputusan sampai D59.
@@ -20,9 +19,9 @@ Superpowers D59 tetap tercatat di Log sesi.)
 >   yang digambarkan `docs/00`–`docs/10` adalah arsip target rujukan itu,
 >   **bukan** tanda bahwa fase terkait sudah dikerjakan di checkout ini.
 
-- [ ] **Fase 0: Scaffold** ← mulai di sini (lihat checklist bawah)
+- [x] **Fase 0: Scaffold** — selesai di checkout ini (lihat Log sesi)
       *(rujukan docs/04: selesai)*
-- [ ] Fase 1: PDF ke teks *(rujukan: selesai)*
+- [ ] Fase 1: PDF ke teks *(rujukan: selesai)* ← berikutnya, menunggu OK user
 - [ ] Fase 2: Chunk + metadata *(rujukan: selesai, digenerikkan lagi di Fase 6)*
 - [ ] Fase 3: Embedding dan retrieval (tanpa LLM) *(rujukan: selesai)*
 - [ ] Fase 4: Jawaban dengan sitasi *(rujukan: selesai)*
@@ -37,20 +36,37 @@ di checkout ini menyusul setelah Fase 9.
 
 Kriteria tiap fase: `docs/04-roadmap.md`. Aturan kerja: `AGENTS.md`.
 
-## Checklist mulai dari 0 (Fase 0)
-- [ ] `rustc`/`cargo` tersedia; toolchain terpin (`rust-toolchain.toml`)
-- [ ] `poppler-utils` terpasang (`pdftotext`, `pdffonts`)
-- [ ] `git init` sudah dilakukan
-- [ ] Korpus default ada di `data/IDX_Financial_Statements/` dan
+## Checklist mulai dari 0 (Fase 0) — selesai
+- [x] `rustc`/`cargo` tersedia; toolchain terpin (`rust-toolchain.toml`)
+- [x] `poppler-utils` terpasang (`pdftotext`, `pdffonts`)
+- [x] `git init` sudah dilakukan
+- [x] Korpus default ada di `data/IDX_Financial_Statements/` dan
       `scripts/check_corpus.sh` hijau
-- [ ] `cargo init` di folder ini (tanpa subfolder baru)
-- [ ] `rig = "=0.47.2"` + `default-features = false` di `Cargo.toml`;
+- [x] `cargo init` di folder ini (tanpa subfolder baru)
+- [x] `rig = "=0.47.2"` + `default-features = false` di `Cargo.toml`;
       `cargo fetch`; API diverifikasi `rig-scout` dari source registry
-- [ ] Dep lints anti-unwrap/anti-expect aktif (D15); `Cargo.lock` ter-commit
-- [ ] `main.rs` punya subcommand `ingest` + `ask` (kosong)
-- [ ] `scripts/verify.sh` hijau, lalu berhenti dan minta OK user
+- [x] Dep lints anti-unwrap/anti-expect aktif (D15); `Cargo.lock` ter-commit
+- [x] `main.rs` punya subcommand `ingest` + `ask` (kosong)
+- [x] `scripts/verify.sh` hijau, lalu berhenti dan minta OK user
 
 ## Log sesi
+- 2026-12-15: **Fase 0 selesai.** `cargo init` (`idx-rag`); `rig = "=0.47.2"`
+  dengan `default-features = false` + fitur minimal `reqwest` (dipilih
+  `rig-scout` dari source terpin: satu-satunya fitur yang membuka konstruktor
+  `OpenAI::new`/`client()` tanpa menyeret binary coding-agent `cli`, D15 —
+  TLS stack ditunda ke fase yang benar-benar mengirim HTTPS); `clap` derive
+  untuk subcommand kosong `ingest`/`ask`; `serde_json/float_roundtrip` (D15);
+  lint `unwrap_used`/`expect_used = deny` + `clippy.toml: allow-unwrap-in-tests`;
+  contoh Rig dari doc-test terpin (`OpenAI::new("key").embedding(...)`,
+  `rig-core-0.47.2/.../wire/modality.rs`) dikompilasi & lulus sebagai tes
+  unit offline tanpa jaringan; `scripts/verify.sh` (permissions D43 → fmt →
+  clippy → test → build → angka kanonis → korpus) dan `scripts/check_corpus.sh`
+  (D18) dibuat; izin pohon diselaraskan ke D43 (dir 755, berkas 644,
+  `scripts/*.sh` 755). Korpus default + `rust-toolchain.toml` (1.99.0)
+  dipulihkan **data-saja** dari arsip cadangan host
+  `/data/home/idx-rag-code-data.tar.gz` — tidak ada kode dari arsip itu dipakai.
+  `verify.sh` ALL GREEN, smoke-test `ingest`/`ask` mencetak stub Fase 0.
+  Berhenti di gerbang Fase 0.
 - 2026-12-15: Reset `PROGRESS.md` ditegaskan sebagai titik mulai dari 0
   sebelum roadmap eksekusi ditampilkan; tidak ada fase yang ditandai
   selesai di checkout ini.

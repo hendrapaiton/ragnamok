@@ -1,0 +1,4 @@
+# Pinned toolchain: at or above Rig 0.47.2's MSRV (Rust 1.97.1).
+# Bump deliberately, then re-run scripts/verify.sh.
+[toolchain]
+channel = "1.99.0"
