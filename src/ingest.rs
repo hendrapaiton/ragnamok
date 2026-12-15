@@ -12,6 +12,7 @@
 
 use anyhow::{Context, Result};
 use pdf_extract::{MediaBox, OutputDev, OutputError, Transform};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// Text of one PDF page. `page` is 1-based.
@@ -143,9 +144,13 @@ pub fn read_pdf_columns(path: &Path) -> Result<Vec<PageText>> {
 /// Maximum chunk size in characters (D33).
 pub const MAX_CHARS: usize = 500;
 
+/// Chunker algorithm version (D31/D19): bump whenever chunking changes so
+/// manifest entries built by older logic are reprocessed on sync.
+pub const CHUNKER_VERSION: u32 = 1;
+
 /// One chunk of a document with its provenance metadata (contract in
 /// `docs/01-architecture.md`).
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Chunk {
     /// Stable FNV-1a hash (D19), hex-encoded.
     pub chunk_id: String,
@@ -187,6 +192,12 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     hash
+}
+
+/// Stable hex digest of arbitrary bytes (file content hashing for the
+/// Fase 6 manifest sync; same FNV-1a as chunk ids, D19/D31).
+pub fn hash_hex(bytes: &[u8]) -> String {
+    format!("{:016x}", fnv1a64(bytes))
 }
 
 /// Title from the cover: prefer a "Laporan Keuangan" line on page 1

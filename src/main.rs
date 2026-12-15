@@ -137,9 +137,29 @@ async fn main() -> anyhow::Result<()> {
                     println!("{}", page.text);
                 }
             } else {
-                // Fase 3: embed the whole corpus (manifest sync is Fase 6).
+                // Fase 6: sync the manifest first (only ingest writes, D40),
+                // then embed whatever chunks are missing vectors (Fase 3).
+                let manifest_path = rag::default_manifest_path();
+                let (manifest, report) =
+                    rag::sync_corpus(std::path::Path::new(corpus_dir), &manifest_path)?;
+                println!(
+                    "sync: {} baru, {} berubah, {} dipakai ulang, {} dihapus, {} gagal, total {} chunk",
+                    report.added,
+                    report.changed,
+                    report.reused,
+                    report.removed,
+                    report.failed.len(),
+                    report.total_chunks
+                );
+                if !report.failed.is_empty() {
+                    eprintln!("gagal (terisolasi): {}", report.failed.join(", "));
+                }
+                let chunks: Vec<ingest::Chunk> = manifest
+                    .entries
+                    .into_iter()
+                    .flat_map(|e| e.chunks)
+                    .collect();
                 let config = rag::Config::from_env()?;
-                let chunks = ingest::chunk_corpus_dir(std::path::Path::new(corpus_dir))?;
                 let (cache, newly) =
                     rag::ensure_vectors(&config, &chunks, &rag::default_cache_path()).await?;
                 println!(
@@ -157,7 +177,10 @@ async fn main() -> anyhow::Result<()> {
             eval,
         } => {
             if *eval {
-                let chunks = ingest::chunk_corpus_dir(std::path::Path::new(corpus_dir))?;
+                let chunks = rag::load_corpus_chunks(
+                    std::path::Path::new(corpus_dir),
+                    &rag::default_manifest_path(),
+                )?;
                 let index = retrieval::Bm25Index::build(&chunks);
                 let report = eval::evaluate(&chunks, |q| {
                     index
@@ -232,7 +255,10 @@ async fn main() -> anyhow::Result<()> {
                 }
             } else if *retrieve_only {
                 let config = rag::Config::from_env()?;
-                let chunks = ingest::chunk_corpus_dir(std::path::Path::new(corpus_dir))?;
+                let chunks = rag::load_corpus_chunks(
+                    std::path::Path::new(corpus_dir),
+                    &rag::default_manifest_path(),
+                )?;
                 let (cache, _) =
                     rag::ensure_vectors(&config, &chunks, &rag::default_cache_path()).await?;
                 let qv = rag::embed_query(&config, question).await?;
@@ -256,8 +282,12 @@ async fn main() -> anyhow::Result<()> {
             } else {
                 // Fase 4 flow (D28/D14): BM25 context, dense abstain gate,
                 // agent answers from context only, code prints citations.
+                // Fase 6 (D40): chunks come read-only from the manifest.
                 let config = rag::Config::from_env()?;
-                let chunks = ingest::chunk_corpus_dir(std::path::Path::new(corpus_dir))?;
+                let chunks = rag::load_corpus_chunks(
+                    std::path::Path::new(corpus_dir),
+                    &rag::default_manifest_path(),
+                )?;
                 let (cache, _) =
                     rag::ensure_vectors(&config, &chunks, &rag::default_cache_path()).await?;
                 let qv = rag::embed_query(&config, question).await?;

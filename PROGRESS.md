@@ -1,9 +1,9 @@
 # PROGRESS — status terkini (baca ini dulu)
 
-Terakhir diperbarui: 2026-12-15 — Fase 5 (stretch: audit murni-Rust)
-**selesai sebagai audit**: embedder lokal diukur pada korpus IDX kini dan
-ditolak untuk produksi (D63); fine-tuning tidak terpicu; deploy ditunda.
-Posisi eksekusi berhenti di gerbang Fase 5 menunggu OK user untuk Fase 6.
+Terakhir diperbarui: 2026-12-15 — Fase 6 (korpus generik + sync manifest)
+**selesai**: `ingest` mensinkronkan manifest (reuse/hash/status), `ask`
+read-only dari manifest dan menolak `--dir` tak cocok; `verify.sh` hijau.
+Posisi eksekusi berhenti di gerbang Fase 6 menunggu OK user untuk Fase 7.
 (Reset titik mulai
 dari 0, penataan
 ulang repo D55/D56, audit konsistensi S1–S9/B1–B3/R1–R7, dan pin eksak
@@ -14,7 +14,7 @@ plugin Superpowers D59 tetap tercatat di Log sesi.)
 > **Baca status dalam dua lapis — jangan tertukar.**
 > - **Posisi kini (checkout ini): mulai dari 0.** Kotak centang di bawah
 >   adalah satu-satunya penanda progres eksekusi di checkout ini; saat ini
->   Fase 5 selesai sebagai audit, Fase 6 belum dikerjakan (menunggu OK user).
+>   Fase 6 selesai, Fase 7 belum dikerjakan (menunggu OK user).
 > - **Status rujukan (`docs/04-roadmap.md`): keadaan akhir yang pernah
 >   dicapai proyek** sebelum repo ditata ulang untuk mulai dari 0
 >   (D55/D56) — perilaku sistem tercatat sampai D52, keputusan sampai D59.
@@ -34,9 +34,10 @@ plugin Superpowers D59 tetap tercatat di Log sesi.)
       sesi) *(rujukan: selesai)*
 - [x] Fase 5 (stretch): Murni Rust — selesai sebagai audit di checkout
       ini (lihat Log sesi) *(rujukan: selesai sebagai audit)*
-- [ ] Fase 6: Korpus generik + sync manifest *(rujukan: selesai)*
-      ← berikutnya, menunggu OK user
+- [x] Fase 6: Korpus generik + sync manifest — selesai di checkout ini
+      (lihat Log sesi) *(rujukan: selesai)*
 - [ ] Fase 7: Tuning retrieval korpus IDX *(rujukan: berhenti di gerbang)*
+      ← berikutnya, menunggu OK user
 - [ ] Fase 8: Halaman tabel *(rujukan: berhenti di gerbang)*
 - [ ] Fase 9: Jalur numerik XBRL *(rujukan: selesai)*
 
@@ -59,6 +60,25 @@ Kriteria tiap fase: `docs/04-roadmap.md`. Aturan kerja: `AGENTS.md`.
 - [x] `scripts/verify.sh` hijau, lalu berhenti dan minta OK user
 
 ## Log sesi
+- 2026-12-15: **Fase 6 selesai.** Manifest `index_cache/chunks.json`
+  (D31): per dokumen `doc_id` (path relatif berakar korpus, rekursif),
+  hash isi FNV-1a, `chunker_version=1`, `error: Option` sebagai penanda
+  Failed terisolasi, dan chunk tersimpan (`Chunk` kini serde). `ingest`
+  kini **sync dulu** — baru/berubah (hash/versi beda) diproses ulang,
+  tak berubah dipakai ulang, terhapus dibuang, korup jadi Failed tanpa
+  menggagalkan korpus — lalu meng-embed yang belum punya vektor.
+  `ask`/`--retrieve-only`/`--eval` read-only (D40): chunk dimuat dari
+  manifest, himpunan terindeks wajib sama dengan PDF di `--dir` dan hash
+  cocok; tak cocok ⇒ gagal-tertutup “run ingest first” (isolasi lengkap
+  kedua jalur adalah D46/D47 pasca-Fase 9). Smoke live: sync pertama
+  8 baru/11.071 chunk (49 dtk), sync kedua **8 dipakai ulang dalam 6 dtk,
+  0 vektor baru**; `--eval` dari manifest identik angkanya (BM25 0,250,
+  dense 0,125, threshold 0,3759) dalam 10 dtk; `--dir` kosong ditolak.
+  Tes lifecycle sync (tambah/reuse/rusak-terisolasi/hapus) hijau.
+  Soal gerbang kualitas chunker di roadmap: angka era itu (≥0,90)
+  terukur pada korpus pra-D32; pada korpus IDX kini BM25 tetap 0,250 —
+  itu wilayah Fase 7, bukan cacat sync. `verify.sh` ALL GREEN.
+  Berhenti di gerbang Fase 6.
 - 2026-12-15: **Fase 5 selesai sebagai audit (eksekusi ulang).** Eksperimen
   baru pada korpus IDX kini (angka era pra-D32 di `docs/08` tidak dipakai):
   scratch di luar repo dengan `rig-fastembed =0.47.2` meng-embed 11.071

@@ -184,26 +184,30 @@ impl VectorCache {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("creating {}", parent.display()))?;
-        }
-        let json = serde_json::to_string(self).context("serializing vector cache")?;
-        std::fs::write(path, json).with_context(|| format!("writing {}", path.display()))?;
-        // Keep the generated cache inside the D43 permission policy
-        // regardless of the process umask.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644))
-                .with_context(|| format!("setting permissions on {}", path.display()))?;
-        }
-        Ok(())
+        save_json(path, self, "vector cache")
     }
 }
 
 pub fn default_cache_path() -> PathBuf {
     PathBuf::from("index_cache/vectors.json")
+}
+
+/// Write JSON (creating parent dirs), then normalize permissions to 0644
+/// under the D43 policy regardless of umask (Unix).
+fn save_json<T: Serialize>(path: &Path, value: &T, what: &str) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+    let json = serde_json::to_string(value).with_context(|| format!("serializing {what}"))?;
+    std::fs::write(path, json).with_context(|| format!("writing {} ({what})", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644))
+            .with_context(|| format!("setting permissions on {}", path.display()))?;
+    }
+    Ok(())
 }
 
 /// D24 rate limiter: at most one provider request per
@@ -476,6 +480,222 @@ pub async fn ensure_vectors(
     Ok((cache, newly))
 }
 
+// ---- Fase 6 corpus manifest sync (D31) + read-only ask load (D40) ----
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct ManifestEntry {
+    /// Path relative to the corpus root, `/`-joined.
+    pub doc_id: String,
+    pub title: String,
+    /// FNV-1a hex of the file bytes at sync time.
+    pub file_hash: String,
+    pub chunker_version: u32,
+    /// `Some(msg)` marks an isolated failure (corrupt/no-text PDF): the
+    /// document contributes no chunks but does not fail the corpus.
+    pub error: Option<String>,
+    pub chunks: Vec<Chunk>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+pub struct Manifest {
+    pub entries: Vec<ManifestEntry>,
+}
+
+#[derive(Default, Debug)]
+pub struct SyncReport {
+    pub added: usize,
+    pub changed: usize,
+    pub reused: usize,
+    pub removed: usize,
+    pub failed: Vec<String>,
+    pub total_chunks: usize,
+}
+
+pub fn default_manifest_path() -> PathBuf {
+    PathBuf::from("index_cache/chunks.json")
+}
+
+impl Manifest {
+    fn load_or_empty(path: &Path) -> Result<Manifest> {
+        if !path.exists() {
+            return Ok(Manifest::default());
+        }
+        let raw = std::fs::read_to_string(path)
+            .with_context(|| format!("reading manifest {}", path.display()))?;
+        serde_json::from_str(&raw).with_context(|| format!("parsing manifest {}", path.display()))
+    }
+
+    fn save(&self, path: &Path) -> Result<()> {
+        save_json(path, self, "manifest")
+    }
+}
+
+/// Recursively collect PDFs under `dir`, sorted.
+fn collect_pdfs(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let entries =
+            std::fs::read_dir(&d).with_context(|| format!("reading corpus dir {}", d.display()))?;
+        for entry in entries {
+            let entry = entry.with_context(|| format!("reading entry in {}", d.display()))?;
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("pdf"))
+            {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn doc_id_for(dir: &Path, path: &Path) -> String {
+    path.strip_prefix(dir)
+        .unwrap_or(path)
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn file_name_of(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Sync the manifest with the corpus directory: new/changed PDFs are
+/// re-extracted and re-chunked, unchanged ones (hash + chunker version
+/// match) reuse stored chunks, deleted ones are dropped, and corrupt
+/// PDFs are isolated as `Failed` entries (D31). Saves the manifest.
+pub fn sync_corpus(dir: &Path, manifest_path: &Path) -> Result<(Manifest, SyncReport)> {
+    let mut old: HashMap<String, ManifestEntry> = Manifest::load_or_empty(manifest_path)?
+        .entries
+        .into_iter()
+        .map(|e| (e.doc_id.clone(), e))
+        .collect();
+    let mut report = SyncReport::default();
+    let mut new_entries: Vec<ManifestEntry> = Vec::new();
+
+    for path in collect_pdfs(dir)? {
+        let doc_id = doc_id_for(dir, &path);
+        let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        let hash = crate::ingest::hash_hex(&bytes);
+        let reusable = match old.remove(&doc_id) {
+            Some(entry)
+                if entry.error.is_none()
+                    && entry.file_hash == hash
+                    && entry.chunker_version == crate::ingest::CHUNKER_VERSION =>
+            {
+                report.reused += 1;
+                Some(entry)
+            }
+            prev => {
+                if prev.is_some() {
+                    report.changed += 1;
+                } else {
+                    report.added += 1;
+                }
+                None
+            }
+        };
+        if let Some(entry) = reusable {
+            new_entries.push(entry);
+            continue;
+        }
+        let file = file_name_of(&path);
+        let processed = crate::ingest::read_pdf_columns(&path).map(|pages| {
+            let title = crate::ingest::extract_title(&pages, &file);
+            let chunks = crate::ingest::chunk_document(&doc_id, &title, &file, &pages);
+            (title, chunks)
+        });
+        match processed {
+            Ok((title, chunks)) => new_entries.push(ManifestEntry {
+                doc_id,
+                title,
+                file_hash: hash,
+                chunker_version: crate::ingest::CHUNKER_VERSION,
+                error: None,
+                chunks,
+            }),
+            Err(e) => {
+                report.failed.push(doc_id.clone());
+                new_entries.push(ManifestEntry {
+                    doc_id,
+                    title: file,
+                    file_hash: hash,
+                    chunker_version: crate::ingest::CHUNKER_VERSION,
+                    error: Some(format!("{e:#}")),
+                    chunks: Vec::new(),
+                });
+            }
+        }
+    }
+    report.removed = old.len();
+    new_entries.sort_by(|a, b| a.doc_id.cmp(&b.doc_id));
+    report.total_chunks = new_entries.iter().map(|e| e.chunks.len()).sum();
+    let manifest = Manifest {
+        entries: new_entries,
+    };
+    manifest.save(manifest_path)?;
+    Ok((manifest, report))
+}
+
+/// Read-only corpus load for `ask` (D40): chunks come from the manifest
+/// built by `ingest`; the directory and manifest must agree (indexed set
+/// equals on-disk PDFs, hashes match), otherwise the command fails closed
+/// with a "run ingest first" message and never syncs.
+pub fn load_corpus_chunks(dir: &Path, manifest_path: &Path) -> Result<Vec<Chunk>> {
+    if !manifest_path.exists() {
+        anyhow::bail!(
+            "manifest not found at {} — run ingest first",
+            manifest_path.display()
+        );
+    }
+    let manifest = Manifest::load_or_empty(manifest_path)?;
+    let by_id: HashMap<&str, &ManifestEntry> = manifest
+        .entries
+        .iter()
+        .map(|e| (e.doc_id.as_str(), e))
+        .collect();
+    let pdfs = collect_pdfs(dir)?;
+    let mut on_disk: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for path in &pdfs {
+        let doc_id = doc_id_for(dir, path);
+        on_disk.insert(doc_id.clone());
+        match by_id.get(doc_id.as_str()) {
+            None => anyhow::bail!("{doc_id} is not indexed — run ingest first"),
+            Some(entry) if entry.error.is_none() => {
+                let bytes =
+                    std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+                if crate::ingest::hash_hex(&bytes) != entry.file_hash {
+                    anyhow::bail!("{doc_id} changed since last ingest — run ingest first");
+                }
+            }
+            Some(_) => {} // isolated Failed entry: contributes no chunks
+        }
+    }
+    for entry in manifest.entries.iter().filter(|e| e.error.is_none()) {
+        if !on_disk.contains(&entry.doc_id) {
+            anyhow::bail!(
+                "indexed document {} is missing from {} — run ingest first",
+                entry.doc_id,
+                dir.display()
+            );
+        }
+    }
+    Ok(manifest
+        .entries
+        .into_iter()
+        .flat_map(|e| e.chunks)
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -657,6 +877,53 @@ mod tests {
             .await
             .expect("live answer");
         assert!(!answer.trim().is_empty());
+    }
+
+    #[test]
+    fn manifest_sync_lifecycle() {
+        let root = std::env::temp_dir().join(format!("idx-rag-sync-test-{}", std::process::id()));
+        let corpus = root.join("corpus");
+        std::fs::create_dir_all(&corpus).expect("corpus dir");
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/IDX_Financial_Statements");
+        for f in [
+            "TLKM_Surat_Pernyataan_Q1.pdf",
+            "BBCA_FinancialStatement-2025-I.pdf",
+        ] {
+            std::fs::copy(src.join(f), corpus.join(f)).expect("copy fixture");
+        }
+        let manifest_path = root.join("index_cache/chunks.json");
+
+        let (m1, r1) = sync_corpus(&corpus, &manifest_path).expect("first sync");
+        assert_eq!(m1.entries.len(), 2);
+        assert!(m1.entries.iter().all(|e| e.error.is_none()));
+        assert_eq!(r1.added, 2);
+        assert!(r1.total_chunks > 0);
+        assert!(manifest_path.exists());
+
+        let (_, r2) = sync_corpus(&corpus, &manifest_path).expect("second sync");
+        assert_eq!(r2.reused, 2, "unchanged files reuse stored chunks (D31)");
+        assert_eq!(r2.added + r2.changed, 0);
+
+        // Corrupt PDF is isolated as Failed, corpus survives.
+        std::fs::write(corpus.join("broken.pdf"), b"bukan pdf sama sekali").expect("broken");
+        let (m3, r3) = sync_corpus(&corpus, &manifest_path).expect("sync with broken");
+        assert_eq!(m3.entries.len(), 3);
+        assert_eq!(r3.failed, vec!["broken.pdf".to_string()]);
+
+        // Deleting an indexed file makes read-only load fail closed.
+        std::fs::remove_file(corpus.join("BBCA_FinancialStatement-2025-I.pdf"))
+            .expect("delete bbca");
+        assert!(load_corpus_chunks(&corpus, &manifest_path).is_err());
+
+        // Re-sync drops the deleted entry; load succeeds with the rest.
+        let (_, r4) = sync_corpus(&corpus, &manifest_path).expect("sync after delete");
+        assert_eq!(r4.removed, 1);
+        let chunks = load_corpus_chunks(&corpus, &manifest_path).expect("load after resync");
+        assert!(!chunks.is_empty());
+        assert!(chunks
+            .iter()
+            .all(|c| c.doc_id == "TLKM_Surat_Pernyataan_Q1.pdf"));
+        std::fs::remove_dir_all(&root).expect("cleanup");
     }
 
     /// Live provider check (D9: nemotron-3.5-embed-1b is 2048d). Ignored by
