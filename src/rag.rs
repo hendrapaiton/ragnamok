@@ -627,7 +627,7 @@ pub fn sync_corpus(dir: &Path, manifest_path: &Path) -> Result<(Manifest, SyncRe
             continue;
         }
         let file = file_name_of(&path);
-        let processed = crate::ingest::read_pdf_mixed(&path).map(|pages| {
+        let processed = crate::ingest::extract_pages_for_chunking(&path).map(|pages| {
             let title = crate::ingest::extract_title(&pages, &file);
             let chunks = crate::ingest::chunk_document(&doc_id, &title, &file, &pages);
             (title, chunks)

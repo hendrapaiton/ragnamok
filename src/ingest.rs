@@ -119,6 +119,108 @@ impl OutputDev for ColumnCollector {
     }
 }
 
+/// Whether a document qualifies for the selective OCR fallback (D38):
+/// short (<10 pages) and extraction practically empty (<10 words). Longer
+/// text-less PDFs are isolated as failures instead — no mass OCR.
+pub fn ocr_fallback_needed(pages: &[PageText]) -> bool {
+    let words: usize = pages
+        .iter()
+        .map(|p| p.text.split_whitespace().count())
+        .sum();
+    pages.len() < 10 && words < 10
+}
+
+/// OCR every page of a PDF: render pages with `pdftoppm`, then run
+/// `tesseract` per page (Indonesian+English when the `ind` data is
+/// installed, English otherwise).
+pub fn ocr_pdf(path: &Path) -> Result<Vec<PageText>> {
+    use std::process::Command;
+    for tool in ["pdftoppm", "tesseract"] {
+        if Command::new("which")
+            .arg(tool)
+            .output()
+            .map(|o| !o.status.success())
+            .unwrap_or(true)
+        {
+            anyhow::bail!(
+                "OCR fallback needs `{tool}` on PATH (install poppler-utils / tesseract-ocr)"
+            );
+        }
+    }
+    let langs_out = Command::new("tesseract")
+        .arg("--list-langs")
+        .output()
+        .context("listing tesseract languages")?;
+    let langs = String::from_utf8_lossy(&langs_out.stdout);
+    let lang = if langs.lines().any(|l| l.trim() == "ind") {
+        "ind+eng"
+    } else {
+        "eng"
+    };
+    let stem = format!(
+        "idx-rag-ocr-{}-{}",
+        std::process::id(),
+        hash_hex(path.to_string_lossy().as_bytes())
+    );
+    let dir = std::env::temp_dir().join(stem);
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let prefix = dir.join("page");
+    let rendered = (|| {
+        let status = Command::new("pdftoppm")
+            .args(["-png", "-r", "200"])
+            .arg(path)
+            .arg(&prefix)
+            .status()
+            .with_context(|| format!("rendering pages of {}", path.display()))?;
+        if !status.success() {
+            anyhow::bail!("pdftoppm failed for {}", path.display());
+        }
+        let mut pngs: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .with_context(|| format!("listing {}", dir.display()))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("png")))
+            .collect();
+        pngs.sort();
+        let mut pages = Vec::new();
+        for (i, png) in pngs.iter().enumerate() {
+            let out = Command::new("tesseract")
+                .arg(png)
+                .args(["stdout", "-l", lang])
+                .output()
+                .with_context(|| format!("OCR {}", png.display()))?;
+            if !out.status.success() {
+                anyhow::bail!("tesseract failed on {}", png.display());
+            }
+            pages.push(PageText {
+                page: (i + 1) as u32,
+                text: String::from_utf8_lossy(&out.stdout).into_owned(),
+            });
+        }
+        Ok(pages)
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    rendered
+}
+
+/// Production extraction for chunking: mixed plain/columns, with the
+/// selective OCR fallback (D38) when extraction comes back near-empty on
+/// a short document.
+pub fn extract_pages_for_chunking(path: &Path) -> Result<Vec<PageText>> {
+    let pages = read_pdf_mixed(path)?;
+    if ocr_fallback_needed(&pages) {
+        let ocr = ocr_pdf(path)?;
+        let ocr_words: usize = ocr.iter().map(|p| p.text.split_whitespace().count()).sum();
+        let orig_words: usize = pages
+            .iter()
+            .map(|p| p.text.split_whitespace().count())
+            .sum();
+        if ocr_words > orig_words {
+            return Ok(ocr);
+        }
+    }
+    Ok(pages)
+}
+
 /// Extract text per page with columns rendered sequentially (left column
 /// first, then the right column) instead of interleaved by reading order.
 pub fn read_pdf_columns(path: &Path) -> Result<Vec<PageText>> {
@@ -500,8 +602,8 @@ pub fn chunk_corpus_dir(dir: &Path) -> Result<Vec<Chunk>> {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let pages =
-            read_pdf_columns(path).with_context(|| format!("extracting {}", path.display()))?;
+        let pages = extract_pages_for_chunking(path)
+            .with_context(|| format!("extracting {}", path.display()))?;
         let title = extract_title(&pages, &file);
         out.extend(chunk_document(&file, &title, &file, &pages));
     }
@@ -1060,6 +1162,34 @@ mod tests {
             })
             .expect("BBCA total assets fact");
         assert_eq!(assets.decimals.as_deref(), Some("-6"));
+    }
+
+    #[test]
+    fn ocr_fallback_condition_rules() {
+        let few = vec![synthetic_page(1, "hanya tiga kata")];
+        assert!(ocr_fallback_needed(&few), "short + near-empty qualifies");
+        let many_words = vec![synthetic_page(1, &"kata ".repeat(50))];
+        assert!(!ocr_fallback_needed(&many_words), "enough text: no OCR");
+        let many_pages: Vec<PageText> = (1..=12).map(|i| synthetic_page(i, "")).collect();
+        assert!(
+            !ocr_fallback_needed(&many_pages),
+            "long doc: no mass OCR (D38)"
+        );
+    }
+
+    /// Live OCR pipeline check (needs pdftoppm + tesseract). Ignored by
+    /// default; run manually with --ignored.
+    #[test]
+    #[ignore = "needs pdftoppm + tesseract; manual OCR smoke"]
+    fn ocr_pdf_live_smoke() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/IDX_Financial_Statements");
+        let pages = ocr_pdf(&dir.join("TLKM_Surat_Pernyataan_Q1.pdf")).expect("ocr");
+        assert_eq!(pages.len(), 1);
+        let words: usize = pages[0].text.split_whitespace().count();
+        assert!(
+            words > 10,
+            "OCR should recover the letter text ({words} words)"
+        );
     }
 
     #[test]
