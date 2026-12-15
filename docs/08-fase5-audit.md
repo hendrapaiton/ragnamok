@@ -59,3 +59,38 @@ Pasca-MVP saja, hanya bila syarat D26 terpenuhi: artifact index pra-embed,
 korpus privat di luar git, proteksi kuota 40 RPM di endpoint publik.
 Core CLI yang sama menjadi basisnya; host pengembangan (`docs/07-host-resources.md`) bukan
 tempat melayani.
+
+## 5. Addendum audit eksekusi ulang (2026-12-15, korpus IDX kini)
+
+Eksperimen baru pada korpus IDX berjalan (11.071 chunk yang sama persis
+dengan jalur NVIDIA; scratch di luar repo, `rig-fastembed =0.47.2`
+langsung, model `MultilingualE5Small` 384d, teks embed mentah tanpa
+prefix E5 `query:`/`passage:` — keterbatasan yang dicatat):
+
+| Metode | recall@3 | MRR | Waktu embed 11.071 chunk |
+|---|---|---|---|
+| BM25 (Fase 3) | 0,250 | 0,126 | — (lokal instan) |
+| NVIDIA nemotron (remote) | 0,125 | 0,054 | 12m22s (didominasi limiter D24) |
+| Lokal MultilingualE5Small | **0,000** | **0,007** | 264 dtk (42 teks/dtk, CPU) |
+
+Temuan pendukung:
+
+- `rig-candle 0.47.2` diverifikasi ulang dari source: ekspornya API
+  generasi/completion (`GenerationConfig`, `CandleCompletionResponse`),
+  tidak ada API embedding — klaim seksi 1 tetap benar.
+- Skor cosine lokal terkompresi (terbaik per soal 0,89–0,93 termasuk
+  negatif) — margin gerbang abstain lokal memang tipis seperti dicatat
+  D29, dan di korpus numerik IDX ini kualitasnya jauh di bawah remote.
+- Beban adopsi lokal: unduhan model 465 MB (ke `.fastembed_cache/` di
+  direktori kerja secara default — artefak eksperimen sudah dibuang) +
+  unduhan biner ONNX Runtime saat build (`ort-download-binaries`).
+
+Keputusan eksekusi ulang (D63): embedder lokal **tidak** menjadi jalur
+produksi maupun dependensi proyek (bukan sekadar feature mati) — hanya
+dibuka lagi bila kebutuhan offline muncul, dengan eksperimen +
+kalibrasi baru. Gerbang fine-tuning D25 tetap tidak terpicu: kegagalan
+retrieval Fase 3–4 terkonsentrasi pada soal numerik/kode eksak (BM25
+juga lemah di sana), bukan mismatch bahasa domain; golden set tetap
+dilarang masuk data latih. Deploy web tetap pasca-MVP: syarat D26 belum
+terpenuhi (korpus sampel justru ter-commit di repo ini, belum ada
+artifact index yang dibagikan, belum ada proteksi kuota endpoint publik).

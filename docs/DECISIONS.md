@@ -70,6 +70,18 @@ dipertahankan agar rujukan silang di dokumen lain tetap sah.
   0.47.2), jawaban via `agent.prompt(…).await.output()` dengan retry maks.
   3× backoff linear (D52). Sitasi/lista `Sumber:` dicetak kode dari metadata
   (D14) dan dipersempit ke chunk pemuat figur yang dikutip (D52).
+- **D63 Audit ulang Fase 5 (eksekusi ulang)** — eksperimen baru pada
+  korpus IDX kini (bukan angka era pra-D32 di `docs/08` seksi 1):
+  `rig-fastembed` lokal MultilingualE5Small (384d) mengukur
+  recall@3 **0,000** / MRR **0,007** vs NVIDIA remote 0,125/0,054 dan
+  BM25 0,250/0,126 pada chunk yang sama; embed penuh 264 dtk vs 12m22s
+  remote (limiter D24) tetapi kualitas dan margin skor (0,89–0,93
+  terkompresi) tidak layak produksi. Lokal bukan dependensi proyek sama
+  sekali (lebih kecil dari feature-gated D29) sampai kebutuhan offline
+  benar-benar muncul. `rig-candle` 0.47.2 diverifikasi ulang sebagai
+  completion, bukan embedding. Fine-tuning tetap tidak terpicu (D25:
+  kegagalan numerik/eksak, bukan mismatch bahasa). Deploy tetap ditunda
+  (D26 belum terpenuhi). Detail: addendum `docs/08` seksi 5.
 
 ## Data & korpus
 - **D4 Prefix metadata** — teks embed selalu `[doc_id | title | section] text`;

@@ -1,10 +1,10 @@
 # PROGRESS — status terkini (baca ini dulu)
 
-Terakhir diperbarui: 2026-12-15 — Fase 4 (jawaban dengan sitasi) **selesai**:
-`ask` menjawab dari konteks BM25 dengan gerbang abstain dense dan sitasi
-deterministik dari metadata; smoke live positif + negatif keduanya
-terbukti; `verify.sh` hijau. Posisi eksekusi berhenti di gerbang Fase 4
-menunggu OK user untuk Fase 5. (Reset titik mulai
+Terakhir diperbarui: 2026-12-15 — Fase 5 (stretch: audit murni-Rust)
+**selesai sebagai audit**: embedder lokal diukur pada korpus IDX kini dan
+ditolak untuk produksi (D63); fine-tuning tidak terpicu; deploy ditunda.
+Posisi eksekusi berhenti di gerbang Fase 5 menunggu OK user untuk Fase 6.
+(Reset titik mulai
 dari 0, penataan
 ulang repo D55/D56, audit konsistensi S1–S9/B1–B3/R1–R7, dan pin eksak
 plugin Superpowers D59 tetap tercatat di Log sesi.)
@@ -14,7 +14,7 @@ plugin Superpowers D59 tetap tercatat di Log sesi.)
 > **Baca status dalam dua lapis — jangan tertukar.**
 > - **Posisi kini (checkout ini): mulai dari 0.** Kotak centang di bawah
 >   adalah satu-satunya penanda progres eksekusi di checkout ini; saat ini
->   Fase 4 selesai, Fase 5 belum dikerjakan (menunggu OK user).
+>   Fase 5 selesai sebagai audit, Fase 6 belum dikerjakan (menunggu OK user).
 > - **Status rujukan (`docs/04-roadmap.md`): keadaan akhir yang pernah
 >   dicapai proyek** sebelum repo ditata ulang untuk mulai dari 0
 >   (D55/D56) — perilaku sistem tercatat sampai D52, keputusan sampai D59.
@@ -32,9 +32,10 @@ plugin Superpowers D59 tetap tercatat di Log sesi.)
       ini (lihat Log sesi) *(rujukan: selesai)*
 - [x] Fase 4: Jawaban dengan sitasi — selesai di checkout ini (lihat Log
       sesi) *(rujukan: selesai)*
-- [ ] Fase 5 (stretch): Murni Rust *(rujukan: selesai sebagai audit)*
-      ← berikutnya, menunggu OK user
+- [x] Fase 5 (stretch): Murni Rust — selesai sebagai audit di checkout
+      ini (lihat Log sesi) *(rujukan: selesai sebagai audit)*
 - [ ] Fase 6: Korpus generik + sync manifest *(rujukan: selesai)*
+      ← berikutnya, menunggu OK user
 - [ ] Fase 7: Tuning retrieval korpus IDX *(rujukan: berhenti di gerbang)*
 - [ ] Fase 8: Halaman tabel *(rujukan: berhenti di gerbang)*
 - [ ] Fase 9: Jalur numerik XBRL *(rujukan: selesai)*
@@ -58,6 +59,22 @@ Kriteria tiap fase: `docs/04-roadmap.md`. Aturan kerja: `AGENTS.md`.
 - [x] `scripts/verify.sh` hijau, lalu berhenti dan minta OK user
 
 ## Log sesi
+- 2026-12-15: **Fase 5 selesai sebagai audit (eksekusi ulang).** Eksperimen
+  baru pada korpus IDX kini (angka era pra-D32 di `docs/08` tidak dipakai):
+  scratch di luar repo dengan `rig-fastembed =0.47.2` meng-embed 11.071
+  chunk yang sama (diekspor lewat flag baru `ingest --dump-chunks-json`)
+  memakai MultilingualE5Small lokal 384d — **recall@3 0,000 / MRR 0,007**
+  vs NVIDIA remote 0,125/0,054 dan BM25 0,250/0,126; embed penuh 264 dtk
+  (42 teks/dtk) vs 12m22s remote bertimer limiter, skor cosine lokal
+  terkompresi 0,89–0,93. Unduhan model 465 MB ke `.fastembed_cache/` cwd
+  (sudah dibuang) + biner ONNX saat build. `rig-candle 0.47.2`
+  diverifikasi ulang dari source hasil fetch: API generasi/completion,
+  bukan embedding. Putusan (D63, addendum `docs/08` seksi 5): lokal bukan
+  dependensi proyek sama sekali sampai kebutuhan offline muncul; gerbang
+  fine-tuning D25 tetap tidak terpicu (kegagalan numerik/eksak, bukan
+  mismatch bahasa; golden dilarang masuk latih); deploy web tetap ditunda
+  (syarat D26 belum terpenuhi). Perubahan kode produksi hanya flag ekspor
+  `--dump-chunks-json`. Berhenti di gerbang Fase 5.
 - 2026-12-15: **Fase 4 selesai.** `ask` penuh: embed query → skor dense
   terbaik < **0,3759** (kalibrasi Fase 3) ⇒ `Tidak ada di dokumen.` tanpa
   memanggil chat; selain itu konteks = 4 chunk BM25 teratas (D28), prompt

@@ -34,6 +34,9 @@ enum Command {
         /// Print a chunking summary per corpus PDF and exit (Fase 2).
         #[arg(long)]
         dump_chunks: bool,
+        /// Export all corpus chunks as JSON to this path (audit/debug).
+        #[arg(long)]
+        dump_chunks_json: Option<PathBuf>,
     },
     /// Answer a question from the built index (never syncs, D40).
     Ask {
@@ -60,8 +63,34 @@ async fn main() -> anyhow::Result<()> {
             dump,
             columns,
             dump_chunks,
+            dump_chunks_json,
         } => {
-            if *dump_chunks {
+            if let Some(out_path) = dump_chunks_json {
+                let chunks = ingest::chunk_corpus_dir(std::path::Path::new(corpus_dir))?;
+                let records: Vec<serde_json::Value> = chunks
+                    .iter()
+                    .map(|c| {
+                        serde_json::json!({
+                            "chunk_id": c.chunk_id,
+                            "doc_id": c.doc_id,
+                            "title": c.title,
+                            "file": c.file,
+                            "page": c.page,
+                            "section": c.section,
+                            "text": c.text,
+                            "embedded_text": c.embedded_text(),
+                        })
+                    })
+                    .collect();
+                let json = serde_json::to_string_pretty(&records).context("serializing chunks")?;
+                std::fs::write(out_path, json)
+                    .with_context(|| format!("writing {}", out_path.display()))?;
+                println!(
+                    "dump-chunks-json: {} chunk -> {}",
+                    chunks.len(),
+                    out_path.display()
+                );
+            } else if *dump_chunks {
                 let dir = corpus_dir;
                 let mut pdfs: Vec<PathBuf> = std::fs::read_dir(dir)
                     .with_context(|| format!("reading corpus dir {dir}"))?
