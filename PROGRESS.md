@@ -1,10 +1,10 @@
 # PROGRESS — status terkini (baca ini dulu)
 
-Terakhir diperbarui: 2026-12-15 — Fase 8 (halaman tabel) **berhenti di
-gerbangnya**: seleksi per halaman campuran @0,12 menaikkan BM25 ke
-recall@3 0,375 (terbaik sejauh ini) tetapi gerbang 0,50 tetap tidak
-tercapai (D65); `verify.sh` hijau. Berikutnya jalur XBRL (Fase 9)
-menunggu OK user. (Reset titik mulai
+Terakhir diperbarui: 2026-12-15 — Fase 9 (jalur numerik XBRL) **selesai**:
+ketujuh soal numerik golden dijawab eksak dan deterministik dari instance
+XBRL tanpa LLM (7/7 di `--eval`); `verify.sh` hijau. Posisi eksekusi
+berhenti di gerbang Fase 9 menunggu OK user untuk pasca-Fase 9.
+(Reset titik mulai
 dari 0, penataan
 ulang repo D55/D56, audit konsistensi S1–S9/B1–B3/R1–R7, dan pin eksak
 plugin Superpowers D59 tetap tercatat di Log sesi.)
@@ -14,7 +14,7 @@ plugin Superpowers D59 tetap tercatat di Log sesi.)
 > **Baca status dalam dua lapis — jangan tertukar.**
 > - **Posisi kini (checkout ini): mulai dari 0.** Kotak centang di bawah
 >   adalah satu-satunya penanda progres eksekusi di checkout ini; saat ini
->   Fase 8 berhenti di gerbang (terbaik 0,375 < 0,50), Fase 9 belum dikerjakan.
+>   Fase 9 selesai, pasca-Fase 9 (D38–D52) belum dikerjakan.
 > - **Status rujukan (`docs/04-roadmap.md`): keadaan akhir yang pernah
 >   dicapai proyek** sebelum repo ditata ulang untuk mulai dari 0
 >   (D55/D56) — perilaku sistem tercatat sampai D52, keputusan sampai D59.
@@ -40,8 +40,9 @@ plugin Superpowers D59 tetap tercatat di Log sesi.)
       (lihat Log sesi; rujukan: berhenti di gerbang)
 - [x] Fase 8: Halaman tabel — **berhenti di gerbang** (lihat Log sesi;
       rujukan: berhenti di gerbang)
-- [ ] Fase 9: Jalur numerik XBRL *(rujukan: selesai)*
-      ← berikutnya, menunggu OK user
+- [x] Fase 9: Jalur numerik XBRL — selesai di checkout ini (lihat Log
+      sesi) *(rujukan: selesai)*
+      ← berikutnya (pasca-Fase 9 bertahap), menunggu OK user
 
 Pasca-Fase 9 (D38–D52) hanya ada di roadmap rujukan *(selesai berurutan)*;
 di checkout ini menyusul setelah Fase 9.
@@ -62,6 +63,28 @@ Kriteria tiap fase: `docs/04-roadmap.md`. Aturan kerja: `AGENTS.md`.
 - [x] `scripts/verify.sh` hijau, lalu berhenti dan minta OK user
 
 ## Log sesi
+- 2026-12-15: **Fase 9 selesai.** Parser XBRL streaming di `ingest.rs`
+  (`zip` 2.6.1 deflate-only + `quick-xml` 0.42 — API 0.42 string-based:
+  `read_event_into`, atribut `Cow<str>`; diverifikasi pada source crate).
+  Fakta moneter (ber-`unitRef`) diparsing per konteks: periode
+  instant/duration, flag berdimensi via `<scenario>`/`<segment>`;
+  konsep terkonfirmasi dari instance asli: `Assets`, `CurrentAssets`,
+  `NonCurrentAssets` (kapital C!), `ProfitLoss`, `InterestIncome`;
+  nama entitas dari DEI `EntityName`. Cache `index_cache/xbrl.json`
+  pola hash yang sama dengan manifest (D37): sync mengisolasi arsip
+  rusak, load read-only memvalidasi hash (gagal-tertutup). Router
+  deterministik di `rag.rs`: frasa konsep (spesifik dulu) × periode
+  (“per 31 Maret 2025” instant; “triwulan I 2025” duration) × perusahaan
+  (token inti nama entitas ⊆ pertanyaan, alias
+  telekomunikasi→telkom) — hanya menjawab bila tepat satu nilai berbeda
+  pada fakta **tanpa dimensi**; selain itu fallthrough ke jalur RAG.
+  Jawaban dicetak kode dengan sitasi instance+konsep+periode+satuan.
+  Live: **7/7 soal numerik golden eksak** (Q1,Q2,Q3,Q4,Q6,Q8,Q9 sebagai
+  ask langsung maupun seksi XBRL di `--eval`: `XBRL: 7/7 eksak`), Q7
+  tetap abstain via gerbang dense. Sync XBRL pertama: 3 dokumen,
+  4.695 fakta. Tes baru: parser sintetis + instance BBCA asli, router
+  (unik/alias/ambigu/dimensi), parsing periode, lifecycle cache XBRL.
+  `verify.sh` ALL GREEN. Berhenti di gerbang Fase 9.
 - 2026-12-15: **Fase 8 berhenti di gerbang (campuran dipertahankan).**
   Seleksi ekstraksi per halaman (`read_pdf_mixed`, kini jalur sync;
   `CHUNKER_VERSION=3`): halaman dengan rasio token numerik ≥ ambang pada

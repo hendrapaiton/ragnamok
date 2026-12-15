@@ -543,8 +543,8 @@ impl Manifest {
     }
 }
 
-/// Recursively collect PDFs under `dir`, sorted.
-fn collect_pdfs(dir: &Path) -> Result<Vec<PathBuf>> {
+/// Recursively collect files whose name ends with `suffix`, sorted.
+fn collect_by_suffix(dir: &Path, suffix: &str) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -556,8 +556,9 @@ fn collect_pdfs(dir: &Path) -> Result<Vec<PathBuf>> {
             if path.is_dir() {
                 stack.push(path);
             } else if path
-                .extension()
-                .is_some_and(|x| x.eq_ignore_ascii_case("pdf"))
+                .file_name()
+                .map(|n| n.to_string_lossy().to_lowercase().ends_with(suffix))
+                .unwrap_or(false)
             {
                 out.push(path);
             }
@@ -565,6 +566,10 @@ fn collect_pdfs(dir: &Path) -> Result<Vec<PathBuf>> {
     }
     out.sort();
     Ok(out)
+}
+
+fn collect_pdfs(dir: &Path) -> Result<Vec<PathBuf>> {
+    collect_by_suffix(dir, ".pdf")
 }
 
 fn doc_id_for(dir: &Path, path: &Path) -> String {
@@ -707,6 +712,422 @@ pub fn load_corpus_chunks(dir: &Path, manifest_path: &Path) -> Result<Vec<Chunk>
         .into_iter()
         .flat_map(|e| e.chunks)
         .collect())
+}
+
+// ---- Fase 9 XBRL numeric path (D37): cache sync + deterministic router ----
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct XbrlCacheEntry {
+    pub doc_id: String,
+    pub file_hash: String,
+    pub error: Option<String>,
+    pub document: Option<crate::ingest::XbrlDocument>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+pub struct XbrlCache {
+    pub entries: Vec<XbrlCacheEntry>,
+}
+
+#[derive(Default, Debug)]
+pub struct XbrlSyncReport {
+    pub added: usize,
+    pub changed: usize,
+    pub reused: usize,
+    pub removed: usize,
+    pub failed: Vec<String>,
+    pub documents: usize,
+    pub facts: usize,
+}
+
+pub fn default_xbrl_path() -> PathBuf {
+    PathBuf::from("index_cache/xbrl.json")
+}
+
+fn collect_xbrl_zips(dir: &Path) -> Result<Vec<PathBuf>> {
+    collect_by_suffix(dir, "_instance.zip")
+}
+
+/// Sync the XBRL cache with `*_Instance.zip` files in the corpus, using
+/// the same hash pattern as the chunk manifest (D31/D37): unchanged
+/// archives reuse parsed documents, corrupt ones are isolated.
+pub fn sync_xbrl(
+    dir: &Path,
+    cache_path: &Path,
+) -> Result<(Vec<crate::ingest::XbrlDocument>, XbrlSyncReport)> {
+    let old_entries: Vec<XbrlCacheEntry> = if cache_path.exists() {
+        let raw = std::fs::read_to_string(cache_path)
+            .with_context(|| format!("reading {}", cache_path.display()))?;
+        let cache: XbrlCache = serde_json::from_str(&raw)
+            .with_context(|| format!("parsing {}", cache_path.display()))?;
+        cache.entries
+    } else {
+        Vec::new()
+    };
+    let mut old: HashMap<String, XbrlCacheEntry> = old_entries
+        .into_iter()
+        .map(|e| (e.doc_id.clone(), e))
+        .collect();
+    let mut report = XbrlSyncReport::default();
+    let mut new_entries: Vec<XbrlCacheEntry> = Vec::new();
+
+    for path in collect_xbrl_zips(dir)? {
+        let doc_id = doc_id_for(dir, &path);
+        let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        let hash = crate::ingest::hash_hex(&bytes);
+        let reusable = match old.remove(&doc_id) {
+            Some(entry)
+                if entry.error.is_none() && entry.file_hash == hash && entry.document.is_some() =>
+            {
+                report.reused += 1;
+                Some(entry)
+            }
+            prev => {
+                if prev.is_some() {
+                    report.changed += 1;
+                } else {
+                    report.added += 1;
+                }
+                None
+            }
+        };
+        if let Some(entry) = reusable {
+            new_entries.push(entry);
+            continue;
+        }
+        match crate::ingest::read_xbrl_zip(&path, &doc_id) {
+            Ok(document) => new_entries.push(XbrlCacheEntry {
+                doc_id,
+                file_hash: hash,
+                error: None,
+                document: Some(document),
+            }),
+            Err(e) => {
+                report.failed.push(doc_id.clone());
+                new_entries.push(XbrlCacheEntry {
+                    doc_id,
+                    file_hash: hash,
+                    error: Some(format!("{e:#}")),
+                    document: None,
+                });
+            }
+        }
+    }
+    report.removed = old.len();
+    new_entries.sort_by(|a, b| a.doc_id.cmp(&b.doc_id));
+    let documents: Vec<crate::ingest::XbrlDocument> = new_entries
+        .iter()
+        .filter_map(|e| e.document.clone())
+        .collect();
+    report.documents = documents.len();
+    report.facts = documents.iter().map(|d| d.facts.len()).sum();
+    XbrlCache {
+        entries: new_entries,
+    }
+    .save(cache_path)?;
+    Ok((documents, report))
+}
+
+impl XbrlCache {
+    fn save(&self, path: &Path) -> Result<()> {
+        save_json(path, self, "XBRL cache")
+    }
+}
+
+/// Read-only XBRL load for `ask`: every archive must be indexed and its
+/// content hash must still match the cache (fail-closed, run ingest first).
+pub fn load_xbrl_documents(
+    dir: &Path,
+    cache_path: &Path,
+) -> Result<Vec<crate::ingest::XbrlDocument>> {
+    if !cache_path.exists() {
+        anyhow::bail!(
+            "XBRL cache not found at {} — run ingest first",
+            cache_path.display()
+        );
+    }
+    let raw = std::fs::read_to_string(cache_path)
+        .with_context(|| format!("reading {}", cache_path.display()))?;
+    let cache: XbrlCache =
+        serde_json::from_str(&raw).with_context(|| format!("parsing {}", cache_path.display()))?;
+    let by_id: HashMap<&str, &XbrlCacheEntry> = cache
+        .entries
+        .iter()
+        .map(|e| (e.doc_id.as_str(), e))
+        .collect();
+    let mut on_disk: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for path in collect_xbrl_zips(dir)? {
+        let doc_id = doc_id_for(dir, &path);
+        on_disk.insert(doc_id.clone());
+        match by_id.get(doc_id.as_str()) {
+            None => anyhow::bail!("{doc_id} is not indexed — run ingest first"),
+            Some(entry) if entry.error.is_none() => {
+                let bytes =
+                    std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+                if crate::ingest::hash_hex(&bytes) != entry.file_hash {
+                    anyhow::bail!("{doc_id} changed since last ingest — run ingest first");
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    for entry in cache.entries.iter().filter(|e| e.error.is_none()) {
+        if !on_disk.contains(&entry.doc_id) {
+            anyhow::bail!(
+                "indexed XBRL document {} is missing from {} — run ingest first",
+                entry.doc_id,
+                dir.display()
+            );
+        }
+    }
+    Ok(cache
+        .entries
+        .into_iter()
+        .filter_map(|e| e.document)
+        .collect())
+}
+
+/// Period requested by a question: a point in time or a quarter duration.
+#[derive(Debug, PartialEq)]
+pub enum PeriodQuery {
+    Instant(String),
+    Duration(String, String),
+}
+
+fn month_number(tok: &str) -> Option<u32> {
+    Some(match tok {
+        "januari" | "jan" | "january" => 1,
+        "februari" | "feb" | "february" => 2,
+        "maret" | "mar" | "march" => 3,
+        "april" | "apr" => 4,
+        "mei" | "may" => 5,
+        "juni" | "jun" | "june" => 6,
+        "juli" | "jul" | "july" => 7,
+        "agustus" | "aug" | "august" => 8,
+        "september" | "sep" | "sept" => 9,
+        "oktober" | "oct" | "october" => 10,
+        "november" | "nov" => 11,
+        "desember" | "dec" | "december" => 12,
+        _ => return None,
+    })
+}
+
+const MONTH_NAMES_ID: [&str; 12] = [
+    "Januari",
+    "Februari",
+    "Maret",
+    "April",
+    "Mei",
+    "Juni",
+    "Juli",
+    "Agustus",
+    "September",
+    "Oktober",
+    "November",
+    "Desember",
+];
+
+fn question_tokens(question: &str) -> Vec<String> {
+    question
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Parse "per 31 Maret 2025" (instant) or "triwulan I 2025" (duration).
+pub fn parse_period_query(question: &str) -> Option<PeriodQuery> {
+    let toks = question_tokens(question);
+    for w in toks.windows(3) {
+        if let (Ok(day), Some(month), Ok(year)) = (
+            w[0].parse::<u32>(),
+            month_number(&w[1]),
+            w[2].parse::<u32>(),
+        ) {
+            if (1..=31).contains(&day) && (1000..=9999).contains(&year) {
+                return Some(PeriodQuery::Instant(format!(
+                    "{year:04}-{month:02}-{day:02}"
+                )));
+            }
+        }
+    }
+    for (i, t) in toks.iter().enumerate() {
+        if t == "triwulan" || t == "kuartal" {
+            let qnum = toks.get(i + 1).and_then(|t| match t.as_str() {
+                "i" => Some(1),
+                "ii" => Some(2),
+                "iii" => Some(3),
+                "iv" => Some(4),
+                _ => t.parse::<u32>().ok().filter(|n| (1..=4).contains(n)),
+            })?;
+            let year = toks
+                .iter()
+                .skip(i + 1)
+                .take(3)
+                .find_map(|t| t.parse::<u32>().ok().filter(|y| (1000..=9999).contains(y)))?;
+            let start_month = (qnum - 1) * 3 + 1;
+            let end_month = qnum * 3;
+            let end_day = if end_month == 3 || end_month == 12 {
+                31
+            } else {
+                30
+            };
+            return Some(PeriodQuery::Duration(
+                format!("{year:04}-{start_month:02}-01"),
+                format!("{year:04}-{end_month:02}-{end_day:02}"),
+            ));
+        }
+    }
+    None
+}
+
+/// Map a question phrase to (XBRL concept, Indonesian label). Order matters:
+/// specific "aset tidak lancar" before "aset lancar" before "total aset".
+pub fn detect_concept(question: &str) -> Option<(&'static str, &'static str)> {
+    let q = question.to_lowercase();
+    const MAP: [(&str, &str, &str); 6] = [
+        ("aset tidak lancar", "NonCurrentAssets", "Aset tidak lancar"),
+        ("aset lancar", "CurrentAssets", "Aset lancar"),
+        ("laba bersih", "ProfitLoss", "Laba bersih"),
+        ("pendapatan bunga", "InterestIncome", "Pendapatan bunga"),
+        ("total aset", "Assets", "Total aset"),
+        ("jumlah aset", "Assets", "Total aset"),
+    ];
+    MAP.iter()
+        .find(|(phrase, _, _)| q.contains(phrase))
+        .map(|(_, concept, label)| (*concept, *label))
+}
+
+fn normalized_name_tokens(name: &str) -> Vec<String> {
+    const STOP: [&str; 8] = [
+        "pt",
+        "tbk",
+        "persero",
+        "perseroan",
+        "perusahaan",
+        "dan",
+        "entitas",
+        "anaknya",
+    ];
+    question_tokens(name)
+        .into_iter()
+        .map(|t| {
+            if t == "telekomunikasi" {
+                "telkom".to_string()
+            } else {
+                t
+            }
+        })
+        .filter(|t| !STOP.contains(&t.as_str()))
+        .collect()
+}
+
+fn entity_matches(entity_name: &str, question: &str) -> bool {
+    let core = normalized_name_tokens(entity_name);
+    if core.is_empty() {
+        return false;
+    }
+    let q_tokens: std::collections::HashSet<String> =
+        normalized_name_tokens(question).into_iter().collect();
+    core.iter().all(|t| q_tokens.contains(t))
+}
+
+fn period_matches(fact_period: &crate::ingest::XbrlPeriod, query: &PeriodQuery) -> bool {
+    match query {
+        PeriodQuery::Instant(date) => fact_period.start.is_none() && fact_period.end == *date,
+        PeriodQuery::Duration(start, end) => {
+            fact_period.start.as_deref() == Some(start.as_str()) && fact_period.end == *end
+        }
+    }
+}
+
+fn group_thousands(raw: &str) -> String {
+    let (sign, digits) = match raw.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", raw),
+    };
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return raw.to_string();
+    }
+    let mut out = String::new();
+    for (i, b) in digits.bytes().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push('.');
+        }
+        out.push(b as char);
+    }
+    format!("{sign}{out}")
+}
+
+fn period_label(query: &PeriodQuery) -> String {
+    match query {
+        PeriodQuery::Instant(date) => {
+            let mut parts = date.split('-');
+            let year = parts.next().unwrap_or("");
+            let month: u32 = parts.next().and_then(|m| m.parse().ok()).unwrap_or(1);
+            let day: u32 = parts.next().and_then(|d| d.parse().ok()).unwrap_or(1);
+            format!(
+                "{day} {} {year}",
+                MONTH_NAMES_ID[(month.clamp(1, 12) - 1) as usize]
+            )
+        }
+        PeriodQuery::Duration(_, end) => {
+            let mut parts = end.split('-');
+            let year = parts.next().unwrap_or("");
+            let month: u32 = parts.next().and_then(|m| m.parse().ok()).unwrap_or(1);
+            let quarter = ["I", "II", "III", "IV"][((month.max(1) - 1) / 3) as usize];
+            format!("triwulan {quarter} {year}")
+        }
+    }
+}
+
+/// Deterministic numeric router (D37): answers only when company, concept,
+/// and period resolve to exactly one distinct dimensionless fact; otherwise
+/// returns `None` and the caller falls through to the RAG path.
+pub fn route_xbrl(question: &str, docs: &[crate::ingest::XbrlDocument]) -> Option<String> {
+    let (concept, label) = detect_concept(question)?;
+    let period_query = parse_period_query(question)?;
+    let mut distinct_values: Vec<String> = Vec::new();
+    let mut chosen: Option<(&crate::ingest::XbrlDocument, &crate::ingest::XbrlFact)> = None;
+    for doc in docs
+        .iter()
+        .filter(|d| entity_matches(&d.entity_name, question))
+    {
+        for fact in doc
+            .facts
+            .iter()
+            .filter(|f| f.concept == concept && !f.period.dimensioned)
+            .filter(|f| period_matches(&f.period, &period_query))
+        {
+            if !distinct_values.contains(&fact.value) {
+                distinct_values.push(fact.value.clone());
+            }
+            if chosen.is_none() {
+                chosen = Some((doc, fact));
+            }
+        }
+    }
+    if distinct_values.len() != 1 {
+        return None;
+    }
+    let (doc, fact) = chosen?;
+    let when = match &period_query {
+        PeriodQuery::Instant(_) => "per",
+        PeriodQuery::Duration(_, _) => "pada",
+    };
+    Some(format!(
+        "{label} {} {when} {} adalah {} {} (konsep {}, instance XBRL {}, periode {} s.d. {}, satuan {}).",
+        doc.entity_name,
+        period_label(&period_query),
+        group_thousands(&fact.value),
+        fact.unit_ref,
+        fact.concept,
+        doc.doc_id,
+        fact.period.start.as_deref().unwrap_or(&fact.period.end),
+        fact.period.end,
+        fact.unit_ref
+    ))
 }
 
 #[cfg(test)]
@@ -976,6 +1397,165 @@ mod tests {
         let reloaded = VectorCache::load(&path, "m").expect("persisted prune");
         assert_eq!(reloaded.vectors.len(), 2);
         std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    fn xbrl_doc(entity: &str, facts: Vec<crate::ingest::XbrlFact>) -> crate::ingest::XbrlDocument {
+        crate::ingest::XbrlDocument {
+            doc_id: "TEST_2025_Q1_Instance.zip".to_string(),
+            instance_file: "instance.xbrl".to_string(),
+            entity_name: entity.to_string(),
+            facts,
+        }
+    }
+
+    fn fact(
+        concept: &str,
+        value: &str,
+        start: Option<&str>,
+        end: &str,
+        dimensioned: bool,
+    ) -> crate::ingest::XbrlFact {
+        crate::ingest::XbrlFact {
+            concept: concept.to_string(),
+            value: value.to_string(),
+            unit_ref: "IDR".to_string(),
+            decimals: Some("-6".to_string()),
+            period: crate::ingest::XbrlPeriod {
+                start: start.map(str::to_string),
+                end: end.to_string(),
+                dimensioned,
+            },
+        }
+    }
+
+    #[test]
+    fn router_answers_unique_dimensionless_fact() {
+        let doc = xbrl_doc(
+            "PT Bank Central Asia Tbk.",
+            vec![
+                fact("Assets", "1533763445000000", None, "2025-03-31", false),
+                // Dimensioned duplicate must be ignored.
+                fact("Assets", "999", None, "2025-03-31", true),
+                fact(
+                    "ProfitLoss",
+                    "14146990000000",
+                    Some("2025-01-01"),
+                    "2025-03-31",
+                    false,
+                ),
+            ],
+        );
+        let ans = route_xbrl(
+            "Berapa total aset Bank Central Asia per 31 Maret 2025?",
+            std::slice::from_ref(&doc),
+        )
+        .expect("routed");
+        assert!(ans.contains("1.533.763.445.000.000"), "{ans}");
+        assert!(ans.contains("Assets"), "{ans}");
+        let ans2 = route_xbrl(
+            "Berapa laba bersih Bank Central Asia pada triwulan I 2025?",
+            &[doc],
+        )
+        .expect("duration routed");
+        assert!(ans2.contains("14.146.990.000.000"), "{ans2}");
+        assert!(ans2.contains("triwulan I 2025"), "{ans2}");
+    }
+
+    #[test]
+    fn router_alias_and_rejections() {
+        let doc = xbrl_doc(
+            "PT Telkom Indonesia (Persero) Tbk",
+            vec![fact("Assets", "299546000000000", None, "2025-03-31", false)],
+        );
+        // Telekomunikasi alias (D47-style) resolves to Telkom.
+        assert!(route_xbrl(
+            "Berapa total aset Telekomunikasi Indonesia per 31 Maret 2025?",
+            std::slice::from_ref(&doc)
+        )
+        .is_some());
+        // Unknown company -> None (falls through to RAG).
+        assert!(route_xbrl(
+            "Berapa total aset Bank Mandiri per 31 Maret 2025?",
+            std::slice::from_ref(&doc)
+        )
+        .is_none());
+        // No recognizable concept -> None.
+        assert!(route_xbrl("Siapa direktur utama Bank Central Asia?", &[doc]).is_none());
+    }
+
+    #[test]
+    fn router_ambiguous_values_rejected() {
+        let doc = xbrl_doc(
+            "PT Bank Central Asia Tbk.",
+            vec![
+                fact("Assets", "111", None, "2025-03-31", false),
+                fact("Assets", "222", None, "2025-03-31", false),
+            ],
+        );
+        assert!(route_xbrl(
+            "Berapa total aset Bank Central Asia per 31 Maret 2025?",
+            &[doc]
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn period_parsing_rules() {
+        assert_eq!(
+            parse_period_query("per 31 Maret 2025?"),
+            Some(PeriodQuery::Instant("2025-03-31".to_string()))
+        );
+        assert_eq!(
+            parse_period_query("pada triwulan IV 2025"),
+            Some(PeriodQuery::Duration(
+                "2025-10-01".to_string(),
+                "2025-12-31".to_string()
+            ))
+        );
+        assert_eq!(parse_period_query("berapa totalnya?"), None);
+        assert_eq!(
+            detect_concept("berapa aset tidak lancar?").map(|c| c.0),
+            Some("NonCurrentAssets")
+        );
+        assert_eq!(
+            detect_concept("berapa aset lancar?").map(|c| c.0),
+            Some("CurrentAssets")
+        );
+        assert_eq!(
+            detect_concept("berapa jumlah aset?").map(|c| c.0),
+            Some("Assets")
+        );
+    }
+
+    #[test]
+    fn xbrl_cache_sync_lifecycle() {
+        let root = std::env::temp_dir().join(format!("idx-rag-xbrl-test-{}", std::process::id()));
+        let corpus = root.join("corpus");
+        std::fs::create_dir_all(&corpus).expect("corpus dir");
+        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("data/IDX_Financial_Statements/BBCA_2025_Q1_Instance.zip");
+        std::fs::copy(&src, corpus.join("BBCA_2025_Q1_Instance.zip")).expect("copy fixture");
+        let cache_path = root.join("index_cache/xbrl.json");
+
+        let (docs, r1) = sync_xbrl(&corpus, &cache_path).expect("sync");
+        assert_eq!(docs.len(), 1);
+        assert_eq!(r1.added, 1);
+        assert!(r1.facts > 100);
+        let (_, r2) = sync_xbrl(&corpus, &cache_path).expect("resync");
+        assert_eq!(r2.reused, 1);
+        assert_eq!(
+            load_xbrl_documents(&corpus, &cache_path)
+                .expect("load")
+                .len(),
+            1
+        );
+
+        std::fs::remove_file(corpus.join("BBCA_2025_Q1_Instance.zip")).expect("delete zip");
+        assert!(
+            load_xbrl_documents(&corpus, &cache_path).is_err(),
+            "stale index must fail closed"
+        );
+        std::fs::remove_dir_all(&root).expect("cleanup");
     }
 
     /// Live provider check (D9: nemotron-3.5-embed-1b is 2048d). Ignored by

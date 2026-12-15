@@ -161,6 +161,21 @@ async fn main() -> anyhow::Result<()> {
                 if !report.failed.is_empty() {
                     eprintln!("gagal (terisolasi): {}", report.failed.join(", "));
                 }
+                let (_, xreport) =
+                    rag::sync_xbrl(std::path::Path::new(corpus_dir), &rag::default_xbrl_path())?;
+                println!(
+                    "sync XBRL: {} baru, {} berubah, {} dipakai ulang, {} dihapus, {} gagal, {} dokumen, {} fakta",
+                    xreport.added,
+                    xreport.changed,
+                    xreport.reused,
+                    xreport.removed,
+                    xreport.failed.len(),
+                    xreport.documents,
+                    xreport.facts
+                );
+                if !xreport.failed.is_empty() {
+                    eprintln!("XBRL gagal (terisolasi): {}", xreport.failed.join(", "));
+                }
                 let chunks: Vec<ingest::Chunk> = manifest
                     .entries
                     .into_iter()
@@ -270,6 +285,43 @@ async fn main() -> anyhow::Result<()> {
                         }
                     }
                 }
+                // Fase 9: deterministic XBRL route must reproduce the
+                // golden numeric facts exactly (scaled by XBRL decimals).
+                let xbrl_docs = rag::load_xbrl_documents(
+                    std::path::Path::new(corpus_dir),
+                    &rag::default_xbrl_path(),
+                )?;
+                let mut x_passed = 0usize;
+                let mut x_total = 0usize;
+                println!("XBRL numerik deterministik:");
+                for q in eval::GOLDEN.iter().filter(|q| {
+                    q.needle.is_some_and(|n| {
+                        n.chars()
+                            .all(|c| c.is_ascii_digit() || c == '.' || c == ',')
+                    })
+                }) {
+                    let Some(needle) = q.needle else { continue };
+                    x_total += 1;
+                    let needle_digits: String =
+                        needle.chars().filter(|c| c.is_ascii_digit()).collect();
+                    let verdict = match rag::route_xbrl(q.question, &xbrl_docs) {
+                        Some(answer) => {
+                            let raw = rag::extract_figures(&answer)
+                                .into_iter()
+                                .next()
+                                .unwrap_or_default();
+                            let scaled_ok = raw.starts_with(&needle_digits)
+                                && raw[needle_digits.len()..].chars().all(|c| c == '0');
+                            if scaled_ok {
+                                x_passed += 1;
+                            }
+                            format!("{} ({answer})", if scaled_ok { "OK" } else { "MISMATCH" })
+                        }
+                        None => "tidak ter-route".to_string(),
+                    };
+                    println!("  {}: {verdict}", q.id);
+                }
+                println!("XBRL: {x_passed}/{x_total} eksak");
             } else if *retrieve_only {
                 let config = rag::Config::from_env()?;
                 let chunks = rag::load_corpus_chunks(
@@ -297,6 +349,16 @@ async fn main() -> anyhow::Result<()> {
                     );
                 }
             } else {
+                // Fase 9 (D37): mapped numeric questions are answered
+                // deterministically from XBRL instances — no LLM, no chunks.
+                let xbrl_docs = rag::load_xbrl_documents(
+                    std::path::Path::new(corpus_dir),
+                    &rag::default_xbrl_path(),
+                )?;
+                if let Some(answer) = rag::route_xbrl(question, &xbrl_docs) {
+                    println!("{answer}");
+                    return Ok(());
+                }
                 // Fase 4 flow (D28/D14): BM25 context, dense abstain gate,
                 // agent answers from context only, code prints citations.
                 // Fase 6 (D40): chunks come read-only from the manifest.

@@ -14,6 +14,8 @@ pdf-extract = "=0.12.1"
 # Type-only dependency: pdf-extract's public OutputDev API uses euclid
 # transforms (see docs/DECISIONS.md D60).
 euclid = "=0.20.5"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+quick-xml = "0.42"
 
 [lints.clippy]
 unwrap_used = "deny"

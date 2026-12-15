@@ -508,6 +508,223 @@ pub fn chunk_corpus_dir(dir: &Path) -> Result<Vec<Chunk>> {
     Ok(out)
 }
 
+// ---- XBRL instances (Fase 9, D37): *_Instance.zip -> structured facts ----
+
+/// Period of an XBRL context. `start` is `None` for instants.
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+pub struct XbrlPeriod {
+    pub start: Option<String>,
+    pub end: String,
+    pub dimensioned: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct XbrlFact {
+    /// Local concept name, e.g. `Assets`, `ProfitLoss` (prefix stripped).
+    pub concept: String,
+    /// Raw value text from the instance (integer string for money facts).
+    pub value: String,
+    pub unit_ref: String,
+    pub decimals: Option<String>,
+    pub period: XbrlPeriod,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct XbrlDocument {
+    /// Zip path relative to the corpus root.
+    pub doc_id: String,
+    /// Instance file name inside the zip (e.g. `instance.xbrl`).
+    pub instance_file: String,
+    /// DEI entity name (e.g. `PT Bank Central Asia Tbk.`).
+    pub entity_name: String,
+    pub facts: Vec<XbrlFact>,
+}
+
+fn xml_local_name(qname: &str) -> String {
+    match qname.rsplit_once(':') {
+        Some((_, local)) => local.to_string(),
+        None => qname.to_string(),
+    }
+}
+
+fn xml_attr(e: &quick_xml::events::BytesStart<'_>, key: &str) -> Option<String> {
+    e.try_get_attribute(key)
+        .ok()
+        .flatten()
+        .map(|a| a.value.into_owned())
+}
+
+#[derive(Default)]
+struct CtxBuild {
+    start: Option<String>,
+    end: Option<String>,
+    dimensioned: bool,
+}
+
+/// Parse one XBRL instance document (streaming, no DOM). Returns the DEI
+/// entity name and the monetary facts (elements carrying both `contextRef`
+/// and `unitRef`), each resolved to its period; dimensioned contexts are
+/// flagged so the router can ignore them.
+pub fn parse_xbrl_bytes(xml: &[u8]) -> Result<(String, Vec<XbrlFact>)> {
+    use quick_xml::events::Event;
+    use std::collections::HashMap;
+
+    let mut reader = quick_xml::Reader::from_reader(std::io::Cursor::new(xml));
+    reader.config_mut().trim_text(true);
+
+    let mut contexts: HashMap<String, CtxBuild> = HashMap::new();
+    let mut pending: Vec<(String, String, String, Option<String>, String)> = Vec::new();
+    let mut entity_name = String::new();
+
+    let mut current_ctx: Option<(String, CtxBuild)> = None;
+    let mut in_period = false;
+    // Capture state: ("entity"|"fact"|"instant"|"start"|"end", extra...)
+    let mut capture: Option<String> = None;
+    let mut fact_buf: Option<(String, String, String, Option<String>)> = None;
+
+    let mut buf: Vec<u8> = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Eof) => break,
+            Ok(Event::Start(e)) => {
+                let name = xml_local_name(e.name().as_ref());
+                if name == "context" {
+                    let id = xml_attr(&e, "id").unwrap_or_default();
+                    current_ctx = Some((id, CtxBuild::default()));
+                    in_period = false;
+                } else if let Some((_, ctx)) = current_ctx.as_mut() {
+                    match name.as_str() {
+                        "period" => in_period = true,
+                        "scenario" | "segment" => ctx.dimensioned = true,
+                        "instant" if in_period => capture = Some("instant".to_string()),
+                        "startDate" if in_period => capture = Some("start".to_string()),
+                        "endDate" if in_period => capture = Some("end".to_string()),
+                        _ => {}
+                    }
+                } else if name == "EntityName" {
+                    if xml_attr(&e, "contextRef").is_some() {
+                        capture = Some("entity".to_string());
+                    }
+                } else if let (Some(ctx_ref), Some(unit_ref)) =
+                    (xml_attr(&e, "contextRef"), xml_attr(&e, "unitRef"))
+                {
+                    let decimals = xml_attr(&e, "decimals");
+                    fact_buf = Some((name.clone(), ctx_ref, unit_ref, decimals));
+                    capture = Some("fact".to_string());
+                }
+            }
+            Ok(Event::Text(e)) => {
+                let text: String = (*e).to_owned();
+                match capture.as_deref() {
+                    Some("entity") => {
+                        if entity_name.is_empty() {
+                            entity_name = text.trim().to_string();
+                        }
+                    }
+                    Some("instant") | Some("start") | Some("end") => {
+                        if let Some((_, ctx)) = current_ctx.as_mut() {
+                            match capture.as_deref() {
+                                Some("instant") => ctx.end = Some(text.trim().to_string()),
+                                Some("start") => ctx.start = Some(text.trim().to_string()),
+                                _ => ctx.end = Some(text.trim().to_string()),
+                            }
+                        }
+                    }
+                    Some("fact") => {
+                        if let Some((concept, ctx_ref, unit_ref, decimals)) = fact_buf.take() {
+                            pending.push((
+                                concept,
+                                ctx_ref,
+                                text.trim().to_string(),
+                                decimals,
+                                unit_ref,
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+                capture = None;
+            }
+            Ok(Event::End(e)) => {
+                let name = xml_local_name(e.name().as_ref());
+                match name.as_str() {
+                    "period" => in_period = false,
+                    "context" => {
+                        if let Some((id, ctx)) = current_ctx.take() {
+                            contexts.insert(id, ctx);
+                        }
+                        in_period = false;
+                    }
+                    _ => {}
+                }
+                if capture.is_some() {
+                    capture = None;
+                }
+            }
+            Ok(_) => {}
+            Err(e) => {
+                return Err(anyhow::anyhow!("parsing XBRL XML: {e}"));
+            }
+        }
+    }
+
+    let mut facts = Vec::new();
+    for (concept, ctx_ref, value, decimals, unit_ref) in pending {
+        let Some(ctx) = contexts.get(&ctx_ref) else {
+            continue;
+        };
+        let Some(end) = &ctx.end else { continue };
+        facts.push(XbrlFact {
+            concept,
+            value,
+            unit_ref,
+            decimals,
+            period: XbrlPeriod {
+                start: ctx.start.clone(),
+                end: end.clone(),
+                dimensioned: ctx.dimensioned,
+            },
+        });
+    }
+    Ok((entity_name, facts))
+}
+
+/// Read a `*_Instance.zip`, parse its instance document, and wrap the
+/// result with corpus-relative identity for citations.
+pub fn read_xbrl_zip(path: &Path, doc_id: &str) -> Result<XbrlDocument> {
+    use std::io::Read as _;
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .with_context(|| format!("opening zip {}", path.display()))?;
+    let mut chosen: Option<(usize, String)> = None;
+    for i in 0..archive.len() {
+        let name = archive.by_index(i)?.name().to_string();
+        let base = name.rsplit('/').next().unwrap_or(&name).to_string();
+        if base.eq_ignore_ascii_case("instance.xbrl") {
+            chosen = Some((i, base));
+            break;
+        }
+        if base.to_lowercase().ends_with(".xbrl") && chosen.is_none() {
+            chosen = Some((i, base));
+        }
+    }
+    let (idx, instance_file) =
+        chosen.with_context(|| format!("no .xbrl entry in {}", path.display()))?;
+    let mut xml = Vec::new();
+    archive
+        .by_index(idx)?
+        .read_to_end(&mut xml)
+        .with_context(|| format!("reading {instance_file} in {}", path.display()))?;
+    let (entity_name, facts) = parse_xbrl_bytes(&xml)
+        .with_context(|| format!("parsing {instance_file} in {}", path.display()))?;
+    Ok(XbrlDocument {
+        doc_id: doc_id.to_string(),
+        instance_file,
+        entity_name,
+        facts,
+    })
+}
+
 /// Find the widest empty vertical band near the page middle. Returns its
 /// center x coordinate, or `None` when no gutter of at least 20pt exists.
 fn find_gutter(glyphs: &[Glyph], page_width: f64) -> Option<f64> {
@@ -788,6 +1005,61 @@ mod tests {
             extract_title(&pages, "x.pdf"),
             "Perusahaan Perseroan (Persero) PT Telekomunikasi Indonesia Tbk"
         );
+    }
+
+    #[test]
+    fn xbrl_parser_synthetic() {
+        let xml = r#"<xbrl>
+            <context id="c1"><entity><identifier>x</identifier></entity><period><instant>2025-03-31</instant></period></context>
+            <context id="c2"><entity><identifier>x</identifier></entity><period><startDate>2025-01-01</startDate><endDate>2025-03-31</endDate></period><scenario><xbrldi:explicitMember dimension="d">m</xbrldi:explicitMember></scenario></context>
+            <idx-dei:EntityName contextRef="c1">PT Contoh Tbk</idx-dei:EntityName>
+            <idx-cor:Assets contextRef="c1" unitRef="IDR" decimals="-6">123000000</idx-cor:Assets>
+            <idx-cor:Assets contextRef="c2" unitRef="IDR">999</idx-cor:Assets>
+            <idx-cor:SomeTextBlock contextRef="c1">bukan fakta moneter</idx-cor:SomeTextBlock>
+            </xbrl>"#;
+        let (entity, facts) = parse_xbrl_bytes(xml.as_bytes()).expect("parse");
+        assert_eq!(entity, "PT Contoh Tbk");
+        assert_eq!(facts.len(), 2, "text blocks without unitRef are skipped");
+        let instant = facts
+            .iter()
+            .find(|f| f.value == "123000000")
+            .expect("instant fact");
+        assert_eq!(instant.concept, "Assets");
+        assert_eq!(instant.period.start, None);
+        assert_eq!(instant.period.end, "2025-03-31");
+        assert!(!instant.period.dimensioned);
+        let dim = facts
+            .iter()
+            .find(|f| f.value == "999")
+            .expect("dimensioned fact");
+        assert!(dim.period.dimensioned);
+        assert_eq!(dim.period.start.as_deref(), Some("2025-01-01"));
+    }
+
+    #[test]
+    fn xbrl_zip_real_instance() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/IDX_Financial_Statements");
+        let doc = read_xbrl_zip(
+            &dir.join("BBCA_2025_Q1_Instance.zip"),
+            "BBCA_2025_Q1_Instance.zip",
+        )
+        .expect("parse real instance");
+        assert!(
+            doc.entity_name.contains("Bank Central Asia"),
+            "entity: {}",
+            doc.entity_name
+        );
+        let assets = doc
+            .facts
+            .iter()
+            .find(|f| {
+                f.concept == "Assets"
+                    && f.value == "1533763445000000"
+                    && !f.period.dimensioned
+                    && f.period.end == "2025-03-31"
+            })
+            .expect("BBCA total assets fact");
+        assert_eq!(assets.decimals.as_deref(), Some("-6"));
     }
 
     #[test]
