@@ -1,0 +1,9 @@
+# Rust build output
+/target/
+
+# Generated index and local model cache — never commit (D18)
+index_cache/
+models/
+
+# Secrets — never commit (D18)
+.env
