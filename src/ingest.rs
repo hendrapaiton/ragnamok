@@ -396,6 +396,30 @@ pub fn chunk_document(doc_id: &str, title: &str, file: &str, pages: &[PageText])
     chunks
 }
 
+/// Extract (columns) and chunk every PDF in a corpus directory, sorted by
+/// file name. `doc_id` is the file name for now; the Fase 6 manifest makes
+/// it the path relative to the corpus root.
+pub fn chunk_corpus_dir(dir: &Path) -> Result<Vec<Chunk>> {
+    let mut pdfs: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+        .with_context(|| format!("reading corpus dir {}", dir.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("pdf")))
+        .collect();
+    pdfs.sort();
+    let mut out = Vec::new();
+    for path in &pdfs {
+        let file = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let pages =
+            read_pdf_columns(path).with_context(|| format!("extracting {}", path.display()))?;
+        let title = extract_title(&pages, &file);
+        out.extend(chunk_document(&file, &title, &file, &pages));
+    }
+    Ok(out)
+}
+
 /// Find the widest empty vertical band near the page middle. Returns its
 /// center x coordinate, or `None` when no gutter of at least 20pt exists.
 fn find_gutter(glyphs: &[Glyph], page_width: f64) -> Option<f64> {

@@ -1,4 +1,7 @@
+mod eval;
 mod ingest;
+mod rag;
+mod retrieval;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
@@ -36,12 +39,22 @@ enum Command {
     Ask {
         /// The question to answer.
         question: String,
+        /// Print the top dense-retrieval chunks instead of answering.
+        #[arg(long)]
+        retrieve_only: bool,
+        /// Evaluate retrieval (BM25 baseline + dense) on the golden set.
+        #[arg(long)]
+        eval: bool,
     },
 }
 
-fn main() -> anyhow::Result<()> {
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let _ = &cli.dir;
+    let corpus_dir = cli
+        .dir
+        .as_deref()
+        .unwrap_or("data/IDX_Financial_Statements");
     match &cli.command {
         Command::Ingest {
             dump,
@@ -49,10 +62,7 @@ fn main() -> anyhow::Result<()> {
             dump_chunks,
         } => {
             if *dump_chunks {
-                let dir = cli
-                    .dir
-                    .as_deref()
-                    .unwrap_or("data/IDX_Financial_Statements");
+                let dir = corpus_dir;
                 let mut pdfs: Vec<PathBuf> = std::fs::read_dir(dir)
                     .with_context(|| format!("reading corpus dir {dir}"))?
                     .filter_map(|e| e.ok().map(|e| e.path()))
@@ -98,11 +108,125 @@ fn main() -> anyhow::Result<()> {
                     println!("{}", page.text);
                 }
             } else {
-                println!("ingest: manifest sync not implemented yet (Fase 6)");
+                // Fase 3: embed the whole corpus (manifest sync is Fase 6).
+                let config = rag::Config::from_env()?;
+                let chunks = ingest::chunk_corpus_dir(std::path::Path::new(corpus_dir))?;
+                let (cache, newly) =
+                    rag::ensure_vectors(&config, &chunks, &rag::default_cache_path()).await?;
+                println!(
+                    "ingest: {} chunk, {newly} vektor baru, total {} (dim {}, signature {})",
+                    chunks.len(),
+                    cache.vectors.len(),
+                    cache.dim,
+                    cache.signature()
+                );
             }
         }
-        Command::Ask { question } => {
-            println!("ask: not implemented yet (Fase 0 scaffold): {question}")
+        Command::Ask {
+            question,
+            retrieve_only,
+            eval,
+        } => {
+            if *eval {
+                let chunks = ingest::chunk_corpus_dir(std::path::Path::new(corpus_dir))?;
+                let index = retrieval::Bm25Index::build(&chunks);
+                let report = eval::evaluate(&chunks, |q| {
+                    index
+                        .search(q)
+                        .iter()
+                        .map(|(i, _)| chunks[*i].chunk_id.clone())
+                        .collect()
+                });
+                println!("BM25 baseline ({} chunks):", chunks.len());
+                for r in &report.per_question {
+                    match r.hit_rank {
+                        Some(rank) => println!("  {}: hit rank {rank}", r.id),
+                        None => println!("  {}: miss", r.id),
+                    }
+                }
+                println!(
+                    "  recall@3 = {:.3}  MRR = {:.3}",
+                    report.recall_at_3, report.mrr
+                );
+                match rag::Config::from_env() {
+                    Err(e) => {
+                        println!("dense: pending — {e:#}");
+                    }
+                    Ok(config) => {
+                        let (cache, newly) =
+                            rag::ensure_vectors(&config, &chunks, &rag::default_cache_path())
+                                .await?;
+                        println!(
+                            "dense ({} vektor, {newly} baru, signature {}):",
+                            cache.vectors.len(),
+                            cache.signature()
+                        );
+                        let mut rankings: std::collections::HashMap<&str, Vec<String>> =
+                            std::collections::HashMap::new();
+                        let mut positive_best: Vec<f64> = Vec::new();
+                        let mut negative_best = 0.0f64;
+                        for q in eval::GOLDEN {
+                            let qv = rag::embed_query(&config, q.question).await?;
+                            let hits = rag::dense_search(&qv, &chunks, &cache.vectors);
+                            let best = hits.first().map(|h| h.1).unwrap_or(0.0);
+                            if q.needle.is_some() {
+                                positive_best.push(best);
+                            } else {
+                                negative_best = best;
+                            }
+                            rankings.insert(
+                                q.question,
+                                hits.iter()
+                                    .map(|(i, _)| chunks[*i].chunk_id.clone())
+                                    .collect(),
+                            );
+                        }
+                        let dreport = eval::evaluate(&chunks, |q| {
+                            rankings.get(q).cloned().unwrap_or_default()
+                        });
+                        for r in &dreport.per_question {
+                            match r.hit_rank {
+                                Some(rank) => println!("  {}: hit rank {rank}", r.id),
+                                None => println!("  {}: miss", r.id),
+                            }
+                        }
+                        println!(
+                            "  recall@3 = {:.3}  MRR = {:.3}",
+                            dreport.recall_at_3, dreport.mrr
+                        );
+                        let weakest = positive_best.iter().copied().fold(f64::INFINITY, f64::min);
+                        let threshold = rag::calibrate_threshold(&positive_best, negative_best);
+                        println!(
+                            "  kalibrasi abstain: positif terlemah={weakest:.4} negatif Q7={negative_best:.4} -> threshold={threshold:.4}"
+                        );
+                    }
+                }
+            } else if *retrieve_only {
+                let config = rag::Config::from_env()?;
+                let chunks = ingest::chunk_corpus_dir(std::path::Path::new(corpus_dir))?;
+                let (cache, _) =
+                    rag::ensure_vectors(&config, &chunks, &rag::default_cache_path()).await?;
+                let qv = rag::embed_query(&config, question).await?;
+                let hits = rag::dense_search(&qv, &chunks, &cache.vectors);
+                println!("top {} dense untuk: {question}", hits.len().min(5));
+                for (i, score) in hits.iter().take(5) {
+                    let c = &chunks[*i];
+                    println!(
+                        "  {:.4}  {} hal. {}  section={:?}\n    {}",
+                        score,
+                        c.file,
+                        c.page,
+                        c.section,
+                        c.text
+                            .chars()
+                            .take(160)
+                            .collect::<String>()
+                            .replace('\n', " ")
+                    );
+                }
+            } else {
+                println!("ask: not implemented yet (Fase 4): {question}")
+            }
         }
     }
     Ok(())

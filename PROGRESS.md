@@ -1,8 +1,12 @@
 # PROGRESS — status terkini (baca ini dulu)
 
-Terakhir diperbarui: 2026-12-15 — Fase 2 (chunk + metadata) selesai dan
-`scripts/verify.sh` hijau penuh; posisi eksekusi berhenti di gerbang
-Fase 2 menunggu OK user untuk Fase 3. (Reset titik mulai dari 0, penataan
+Terakhir diperbarui: 2026-12-15 — Fase 3 **berjalan, belum selesai**:
+baseline BM25 terukur dan jalur dense terimplementasi (lulus offline),
+tetapi pengukuran dense live + angka kalibrasi abstain menunggu
+`NVIDIA_API_KEY` (tidak ada di host ini; `.env` mode 600 atau env).
+`scripts/verify.sh` hijau (tes live `#[ignore]`). Kotak Fase 3 sengaja
+tetap kosong sampai tabel BM25 vs dense lengkap. (Reset titik mulai
+dari 0, penataan
 ulang repo D55/D56, audit konsistensi S1–S9/B1–B3/R1–R7, dan pin eksak
 plugin Superpowers D59 tetap tercatat di Log sesi.)
 
@@ -11,7 +15,7 @@ plugin Superpowers D59 tetap tercatat di Log sesi.)
 > **Baca status dalam dua lapis — jangan tertukar.**
 > - **Posisi kini (checkout ini): mulai dari 0.** Kotak centang di bawah
 >   adalah satu-satunya penanda progres eksekusi di checkout ini; saat ini
->   Fase 2 selesai, Fase 3 belum dikerjakan (menunggu OK user).
+>   Fase 3 berjalan: BM25 selesai terukur, dense menunggu `NVIDIA_API_KEY`.
 > - **Status rujukan (`docs/04-roadmap.md`): keadaan akhir yang pernah
 >   dicapai proyek** sebelum repo ditata ulang untuk mulai dari 0
 >   (D55/D56) — perilaku sistem tercatat sampai D52, keputusan sampai D59.
@@ -26,7 +30,7 @@ plugin Superpowers D59 tetap tercatat di Log sesi.)
 - [x] Fase 2: Chunk + metadata — selesai di checkout ini (lihat Log sesi)
       *(rujukan: selesai, digenerikkan lagi di Fase 6)*
 - [ ] Fase 3: Embedding dan retrieval (tanpa LLM) *(rujukan: selesai)*
-      ← berikutnya, menunggu OK user
+      ← berjalan: BM25 terukur; dense live menunggu `NVIDIA_API_KEY`
 - [ ] Fase 4: Jawaban dengan sitasi *(rujukan: selesai)*
 - [ ] Fase 5 (stretch): Murni Rust *(rujukan: selesai sebagai audit)*
 - [ ] Fase 6: Korpus generik + sync manifest *(rujukan: selesai)*
@@ -53,6 +57,38 @@ Kriteria tiap fase: `docs/04-roadmap.md`. Aturan kerja: `AGENTS.md`.
 - [x] `scripts/verify.sh` hijau, lalu berhenti dan minta OK user
 
 ## Log sesi
+- 2026-12-15: **Fase 3 berjalan (belum selesai).** (1) Baseline BM25 dulu
+  (urutan roadmap langkah 5): `src/retrieval.rs` tokenizer D23/D42
+  (lowercase Unicode, token alfanumerik maksimal, pemisah ribuan `.`/`,`
+  antar-digit tetap satu token, tanpa stopword/stemming) + BM25 Okapi
+  k1=1,2/b=0,75 atas `embedded_text()` dengan boost token section ×3 total;
+  `src/eval.rs` golden 9 soal `docs/05` + hit = file cocok & needle di teks
+  embed ternormalisasi. Terukur pada 11.071 chunk: **recall@3 0,250,
+  MRR 0,126** (Q5 rank 3, Q6 rank 2, Q9 rank 6; Q1 1226, Q2 359, Q3 1434,
+  Q4 5966, Q8 165 — angka numerik memang lemah di BM25, konsisten
+  jebakan `docs/02` #2). (2) Jalur dense di `src/rag.rs` dari API terverifikasi
+  `rig-scout` pada source terpin (dicek ulang manual): client
+  `OpenAIConfig::new(key).with_base_url(...).client().embedding(model, None)`
+  + `EmbeddingsBuilder::documents(...).build().await`, query via
+  `model.embed_text(...)`, return `Vec<f64>` per teks, tanpa fitur facade
+  selain `reqwest` yang sudah aktif; `tokio` ditambah untuk runtime.
+  Batch embedding buatan sendiri 32/request + limiter 2 detik antar-request
+  (D24); cache `index_cache/vectors.json` divalidasi tanda tangan
+  `{model}|{prefix_version=1}|{dim}` (D19) — basi/mismatch dibangun ulang
+  dengan warning; cosine exact brute-force; kalibrasi abstain = midpoint
+  (positif terlemah, negatif Q7). `ingest` kini meng-embed korpus (manifest
+  tetap Fase 6), `ask --retrieve-only` mencetak top-5 dense + skor + sumber,
+  `ask --eval` menambah tabel dense + kalibrasi bila kunci ada.
+  **Penghalang live:** `NVIDIA_API_KEY` tidak ada di host (env maupun
+  `.env`) dan arsip cadangan tidak memuat vektor — pengukuran dense +
+  threshold angka belum bisa dihasilkan; tes live ditandai `#[ignore]`
+  (dimensi 2048 per D9). Perilaku tanpa kunci terverifikasi: `--eval`
+  tetap mencetak BM25 lalu `dense: pending — …`, `--retrieve-only` gagal
+  dengan pesan konteks yang jelas. 24 tes lulus + 1 ignored, `verify.sh`
+  ALL GREEN. **Lanjut Fase 3 butuh:** user menaruh `NVIDIA_API_KEY` di
+  `.env` (mode 600) atau environment; embedding korpus pertama ±346 request
+  × limiter 2 dtk ≈ 12 menit (D24) — jalankan `cargo run -- ingest` sekali,
+  lalu `ask --eval` untuk tabel lengkap + kalibrasi.
 - 2026-12-15: **Fase 2 selesai.** Chunker generik di `src/ingest.rs`:
   `Chunk{chunk_id, doc_id, title, file, page, section, text}` sesuai kontrak
   `docs/01`; packing baris ≤500 char (`MAX_CHARS`, D33) dengan flush di
@@ -69,7 +105,7 @@ Kriteria tiap fase: `docs/04-roadmap.md`. Aturan kerja: `AGENTS.md`.
   `[doc_id | title | section|-] text` (kontrak `docs/01`, D4). CLI:
   `ingest --dump-chunks` mencetak ringkasan per dokumen + contoh chunk
   pertama (id, halaman, file, awalan teks embed) — total terukur
-  **12.071 chunk** dari 8 dokumen (versi chunker awal; jumlah rujukan
+  **11.071 chunk** dari 8 dokumen (versi chunker awal; jumlah rujukan
   ±9.853 adalah hasil chunker D31 yang lebih lanjut, diukur ulang di
   Fase 6). Tes (14 passed): fakta emas Q1–Q4/Q6/Q8/Q9 berada di chunk
   dengan `doc_id`/`file`/`page` benar vs halaman ekstraksi kolomnya;
