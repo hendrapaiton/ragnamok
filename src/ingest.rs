@@ -145,6 +145,7 @@ pub const MAX_CHARS: usize = 500;
 
 /// One chunk of a document with its provenance metadata (contract in
 /// `docs/01-architecture.md`).
+#[derive(Clone)]
 pub struct Chunk {
     /// Stable FNV-1a hash (D19), hex-encoded.
     pub chunk_id: String,

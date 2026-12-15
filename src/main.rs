@@ -225,7 +225,40 @@ async fn main() -> anyhow::Result<()> {
                     );
                 }
             } else {
-                println!("ask: not implemented yet (Fase 4): {question}")
+                // Fase 4 flow (D28/D14): BM25 context, dense abstain gate,
+                // agent answers from context only, code prints citations.
+                let config = rag::Config::from_env()?;
+                let chunks = ingest::chunk_corpus_dir(std::path::Path::new(corpus_dir))?;
+                let (cache, _) =
+                    rag::ensure_vectors(&config, &chunks, &rag::default_cache_path()).await?;
+                let qv = rag::embed_query(&config, question).await?;
+                let best_dense = rag::dense_search(&qv, &chunks, &cache.vectors)
+                    .first()
+                    .map(|h| h.1)
+                    .unwrap_or(0.0);
+                if rag::should_abstain(best_dense) {
+                    println!("Tidak ada di dokumen.");
+                    return Ok(());
+                }
+                let index = retrieval::Bm25Index::build(&chunks);
+                let context: Vec<ingest::Chunk> = index
+                    .search(question)
+                    .iter()
+                    .take(rag::CONTEXT_CHUNKS)
+                    .map(|(i, _)| chunks[*i].clone())
+                    .collect();
+                let prompt = rag::build_answer_prompt(question, &context);
+                let answer = rag::answer_with_context(&config, &prompt).await?;
+                println!("{}", answer.trim());
+                if !rag::is_model_abstention(&answer) {
+                    let citations = rag::select_citations(&answer, &context);
+                    if !citations.is_empty() {
+                        println!("\nSumber:");
+                        for c in citations {
+                            println!("- {} hal. {}", c.file, c.page);
+                        }
+                    }
+                }
             }
         }
     }

@@ -9,6 +9,7 @@ use rig::embeddings::EmbeddingsBuilder;
 use rig::http_client::{Bytes, Exchange, HeaderMap, HttpMiddleware, Result as HttpResult};
 use rig::providers::openai::{OpenAI, OpenAIConfig};
 use rig::wasm_compat::WasmBoxedFuture;
+use rig::AgentBuilder;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -30,11 +31,22 @@ const MIN_REQUEST_INTERVAL: Duration = Duration::from_secs(2);
 
 pub const DEFAULT_BASE_URL: &str = "https://integrate.api.nvidia.com/v1";
 pub const DEFAULT_EMBED_MODEL: &str = "nvidia/nemotron-3.5-embed-1b";
+pub const DEFAULT_CHAT_MODEL: &str = "z-ai/glm-5.3-flash";
+
+/// Dense-score abstain threshold measured in Fase 3 calibration: weakest
+/// positive best-score 0.5039 vs negative Q7 best-score 0.2479, midpoint
+/// 0.3759 (recalibrated to 0.37 only in the later D48 pipeline).
+pub const ABSTAIN_THRESHOLD: f64 = 0.3759;
+
+/// How many BM25 chunks form the answer context (Fase 4 strategy D28:
+/// BM25 context, dense score as abstain gate).
+pub const CONTEXT_CHUNKS: usize = 4;
 
 pub struct Config {
     pub api_key: String,
     pub base_url: String,
     pub embed_model: String,
+    pub chat_model: String,
 }
 
 /// Minimal `.env` reader: `KEY=value` lines, `#` comments ignored. Values
@@ -73,6 +85,8 @@ impl Config {
                 .unwrap_or_else(|_| DEFAULT_BASE_URL.to_string()),
             embed_model: std::env::var("NVIDIA_EMBED_MODEL")
                 .unwrap_or_else(|_| DEFAULT_EMBED_MODEL.to_string()),
+            chat_model: std::env::var("NVIDIA_CHAT_MODEL")
+                .unwrap_or_else(|_| DEFAULT_CHAT_MODEL.to_string()),
         })
     }
 
@@ -307,6 +321,119 @@ pub fn calibrate_threshold(positive_best: &[f64], negative_best: f64) -> f64 {
     }
 }
 
+/// Abstain gate: below the calibrated dense threshold the question is
+/// answered with "Tidak ada di dokumen." without calling the chat model.
+pub fn should_abstain(best_dense_score: f64) -> bool {
+    best_dense_score < ABSTAIN_THRESHOLD
+}
+
+/// Figures (numbers with at least 6 digits) quoted in a text, normalized to
+/// digit strings (separators removed), deduplicated in order of appearance.
+pub fn extract_figures(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for tok in text.split_whitespace() {
+        let digits: String = tok.chars().filter(|c| c.is_ascii_digit()).collect();
+        if digits.len() >= 6 && !out.contains(&digits) {
+            out.push(digits);
+        }
+    }
+    out
+}
+
+fn dedup_by_page(chunks: Vec<&Chunk>) -> Vec<&Chunk> {
+    let mut seen: std::collections::HashSet<(&str, u32)> = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for c in chunks {
+        if seen.insert((c.file.as_str(), c.page)) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Deterministic citations (D14, narrowed by D52): when the answer quotes
+/// figures, cite only the context chunks containing those figures; fall
+/// back to all context chunks — never zero.
+pub fn select_citations<'a>(answer: &str, context: &'a [Chunk]) -> Vec<&'a Chunk> {
+    let all: Vec<&Chunk> = context.iter().collect();
+    let figures = extract_figures(answer);
+    if figures.is_empty() {
+        return dedup_by_page(all);
+    }
+    let matched: Vec<&Chunk> = context
+        .iter()
+        .filter(|c| {
+            let chunk_figures = extract_figures(&c.text);
+            figures.iter().any(|f| chunk_figures.contains(f))
+        })
+        .collect();
+    if matched.is_empty() {
+        dedup_by_page(all)
+    } else {
+        dedup_by_page(matched)
+    }
+}
+
+/// True when the model itself abstained (then no `Sumber:` list is printed).
+pub fn is_model_abstention(answer: &str) -> bool {
+    let lower = answer.to_lowercase();
+    lower.contains("tidak ada di dokumen") || lower.contains("tidak ditemukan di dokumen")
+}
+
+/// Build the user prompt: numbered context chunks with provenance, then the
+/// question and the answer-only-from-context instruction.
+pub fn build_answer_prompt(question: &str, context: &[Chunk]) -> String {
+    let mut prompt = String::from("Konteks dokumen:\n");
+    for (i, c) in context.iter().enumerate() {
+        prompt.push_str(&format!(
+            "\n[{}] {} hal.{} | {}: {}\n",
+            i + 1,
+            c.file,
+            c.page,
+            c.section.as_deref().unwrap_or("-"),
+            c.text
+        ));
+    }
+    prompt.push_str(&format!(
+        "\nPertanyaan: {question}\nJawab hanya berdasarkan konteks di atas, dalam Bahasa Indonesia yang ringkas. Jika jawaban tidak ada di konteks, katakan tidak tahu. Jangan mengarang angka, alasan, atau sumber."
+    ));
+    prompt
+}
+
+/// System preamble for the answering agent: context-only answers, explicit
+/// abstention phrase, no invented figures or sources (D52 anti-speculation).
+const ANSWER_PREAMBLE: &str = "Kamu adalah asisten yang menjawab pertanyaan tentang dokumen laporan keuangan hanya berdasarkan konteks yang diberikan dalam pesan pengguna. Jika jawaban tidak ada di konteks, jawab persis: Tidak ada di dokumen. Jangan mengarang angka, alasan perbedaan angka, atau sumber. Jawab ringkas dalam Bahasa Indonesia.";
+
+fn build_agent(config: &Config) -> rig::Agent {
+    let client = OpenAIConfig::new(config.api_key.clone())
+        .with_base_url(config.base_url.clone())
+        .client();
+    // .chat() pins the Chat-Completions wire (D10); .completion() would
+    // route to /responses, which this endpoint does not support.
+    let model = client.chat(config.chat_model.clone());
+    AgentBuilder::new(model).preamble(ANSWER_PREAMBLE).build()
+}
+
+/// Send one context prompt to the chat agent. Retries up to 3 attempts with
+/// linear backoff (2s, 4s) — provider errors are often transient 429/5xx
+/// (D52); each attempt re-runs the whole prompt on a fresh runner.
+pub async fn answer_with_context(config: &Config, prompt: &str) -> Result<String> {
+    let agent = build_agent(config);
+    for attempt in 1..=3u64 {
+        match agent.prompt(prompt).await {
+            Ok(response) => return Ok(response.output()),
+            Err(e) => {
+                let err = anyhow::Error::from(e).context("chat prompt failed");
+                if attempt == 3 {
+                    return Err(err);
+                }
+                tokio::time::sleep(Duration::from_secs(2 * attempt)).await;
+            }
+        }
+    }
+    Err(anyhow::anyhow!("chat prompt failed"))
+}
+
 /// Ensure every chunk has a vector: load the validated cache, embed only
 /// the missing chunks' embedded texts, persist. Returns (cache, newly
 /// embedded count).
@@ -438,9 +565,98 @@ mod tests {
             api_key: "key".to_string(),
             base_url: DEFAULT_BASE_URL.to_string(),
             embed_model: DEFAULT_EMBED_MODEL.to_string(),
+            chat_model: DEFAULT_CHAT_MODEL.to_string(),
         };
         let _passage = config.embedding_client("passage");
         let _query = config.embedding_client("query");
+    }
+
+    #[test]
+    fn abstain_gate_uses_calibrated_threshold() {
+        assert!(should_abstain(0.2479), "Q7-like score abstains");
+        assert!(!should_abstain(0.5039), "weakest positive passes");
+        assert!(!should_abstain(ABSTAIN_THRESHOLD));
+    }
+
+    #[test]
+    fn figures_extraction_rules() {
+        assert_eq!(
+            extract_figures("Totalnya 1.533.763.445 pada 2025, lalu 1.533.763.445 lagi dan 99"),
+            vec!["1533763445".to_string()]
+        );
+        assert!(extract_figures("tidak ada angka besar").is_empty());
+    }
+
+    #[test]
+    fn citations_narrow_to_figure_chunks_with_fallback() {
+        let mut c1 = chunk("1", "total aset lain 9.876.543");
+        c1.file = "a.pdf".to_string();
+        c1.page = 1;
+        let mut c2 = chunk("2", "total aset 1.533.763.445");
+        c2.file = "b.pdf".to_string();
+        c2.page = 7;
+        let mut c3 = chunk("3", "teks lain tanpa figur");
+        c3.file = "c.pdf".to_string();
+        c3.page = 2;
+        let context = vec![c1, c2, c3];
+
+        let narrowed = select_citations("Jawabannya 1.533.763.445 juta.", &context);
+        assert_eq!(narrowed.len(), 1);
+        assert_eq!(narrowed[0].file, "b.pdf");
+
+        let fallback = select_citations("Jawabannya 555.555.555.", &context);
+        assert_eq!(
+            fallback.len(),
+            3,
+            "figure nowhere: fall back to all, never zero"
+        );
+
+        let no_fig = select_citations("Dokumen itu memuat laporan tersebut.", &context);
+        assert_eq!(no_fig.len(), 3);
+    }
+
+    #[test]
+    fn model_abstention_detection() {
+        assert!(is_model_abstention("Maaf, tidak ada di dokumen."));
+        assert!(!is_model_abstention("Total aset adalah 1.533.763.445."));
+    }
+
+    #[test]
+    fn answer_prompt_carries_provenance_and_question() {
+        let mut c = chunk("1", "isi konteks");
+        c.file = "a.pdf".to_string();
+        c.page = 3;
+        let prompt = build_answer_prompt("Berapa total aset?", &[c]);
+        assert!(prompt.contains("a.pdf hal.3"));
+        assert!(prompt.contains("Pertanyaan: Berapa total aset?"));
+        assert!(prompt.contains("isi konteks"));
+    }
+
+    #[test]
+    fn agent_constructs_offline() {
+        // Construction only (no send): chat model handle + builder + preamble.
+        let config = Config {
+            api_key: "key".to_string(),
+            base_url: DEFAULT_BASE_URL.to_string(),
+            embed_model: DEFAULT_EMBED_MODEL.to_string(),
+            chat_model: DEFAULT_CHAT_MODEL.to_string(),
+        };
+        let _agent = build_agent(&config);
+    }
+
+    /// Live chat check: one prompt, needs NVIDIA_API_KEY, spends chat RPM.
+    #[tokio::test]
+    #[ignore = "live NVIDIA chat call; needs NVIDIA_API_KEY"]
+    async fn live_answer_with_context() {
+        let config = Config::from_env().expect("config");
+        let prompt = build_answer_prompt(
+            "Angka berapa yang tertulis di konteks?",
+            &[chunk("1", "Angkanya adalah 42.")],
+        );
+        let answer = answer_with_context(&config, &prompt)
+            .await
+            .expect("live answer");
+        assert!(!answer.trim().is_empty());
     }
 
     /// Live provider check (D9: nemotron-3.5-embed-1b is 2048d). Ignored by

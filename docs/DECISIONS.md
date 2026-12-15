@@ -60,6 +60,16 @@ dipertahankan agar rujukan silang di dokumen lain tetap sah.
   transport. Alternatif satu wrapper `HttpClientExt` penuh ditolak:
   middleware adalah jalur terpendek yang terverifikasi (hook body resmi +
   `with_middleware`).
+- **D62 Strategi jawaban Fase 4** — fitur facade Rig ditambah `agent`
+  (wajib untuk `AgentBuilder`, `rig-agent` tipis tanpa HTTP client sendiri).
+  Konteks jawaban = 4 chunk BM25 teratas; gerbang abstain = skor dense
+  terbaik dengan ambang Fase 3 **0,3759** (kalibrasi ulang 0,37 adalah D48
+  pada pipeline akhir, bukan Fase 4). Model chat `.chat()` bukan
+  `.completion()` (D10), agent dibangun `AgentBuilder::new(model)
+  .preamble(…).build()` (sinkron, tanpa `client.agent()` yang tidak ada di
+  0.47.2), jawaban via `agent.prompt(…).await.output()` dengan retry maks.
+  3× backoff linear (D52). Sitasi/lista `Sumber:` dicetak kode dari metadata
+  (D14) dan dipersempit ke chunk pemuat figur yang dikutip (D52).
 
 ## Data & korpus
 - **D4 Prefix metadata** — teks embed selalu `[doc_id | title | section] text`;

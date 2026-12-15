@@ -1,9 +1,10 @@
 # PROGRESS — status terkini (baca ini dulu)
 
-Terakhir diperbarui: 2026-12-15 — Fase 3 (embedding dan retrieval tanpa
-LLM) **selesai**: tabel BM25 vs dense lengkap terukur live dan kalibrasi
-abstain menghasilkan threshold 0,3759; `verify.sh` hijau. Posisi eksekusi
-berhenti di gerbang Fase 3 menunggu OK user untuk Fase 4. (Reset titik mulai
+Terakhir diperbarui: 2026-12-15 — Fase 4 (jawaban dengan sitasi) **selesai**:
+`ask` menjawab dari konteks BM25 dengan gerbang abstain dense dan sitasi
+deterministik dari metadata; smoke live positif + negatif keduanya
+terbukti; `verify.sh` hijau. Posisi eksekusi berhenti di gerbang Fase 4
+menunggu OK user untuk Fase 5. (Reset titik mulai
 dari 0, penataan
 ulang repo D55/D56, audit konsistensi S1–S9/B1–B3/R1–R7, dan pin eksak
 plugin Superpowers D59 tetap tercatat di Log sesi.)
@@ -13,7 +14,7 @@ plugin Superpowers D59 tetap tercatat di Log sesi.)
 > **Baca status dalam dua lapis — jangan tertukar.**
 > - **Posisi kini (checkout ini): mulai dari 0.** Kotak centang di bawah
 >   adalah satu-satunya penanda progres eksekusi di checkout ini; saat ini
->   Fase 3 selesai, Fase 4 belum dikerjakan (menunggu OK user).
+>   Fase 4 selesai, Fase 5 belum dikerjakan (menunggu OK user).
 > - **Status rujukan (`docs/04-roadmap.md`): keadaan akhir yang pernah
 >   dicapai proyek** sebelum repo ditata ulang untuk mulai dari 0
 >   (D55/D56) — perilaku sistem tercatat sampai D52, keputusan sampai D59.
@@ -29,9 +30,10 @@ plugin Superpowers D59 tetap tercatat di Log sesi.)
       *(rujukan: selesai, digenerikkan lagi di Fase 6)*
 - [x] Fase 3: Embedding dan retrieval (tanpa LLM) — selesai di checkout
       ini (lihat Log sesi) *(rujukan: selesai)*
-- [ ] Fase 4: Jawaban dengan sitasi *(rujukan: selesai)*
-      ← berikutnya, menunggu OK user
+- [x] Fase 4: Jawaban dengan sitasi — selesai di checkout ini (lihat Log
+      sesi) *(rujukan: selesai)*
 - [ ] Fase 5 (stretch): Murni Rust *(rujukan: selesai sebagai audit)*
+      ← berikutnya, menunggu OK user
 - [ ] Fase 6: Korpus generik + sync manifest *(rujukan: selesai)*
 - [ ] Fase 7: Tuning retrieval korpus IDX *(rujukan: berhenti di gerbang)*
 - [ ] Fase 8: Halaman tabel *(rujukan: berhenti di gerbang)*
@@ -56,6 +58,24 @@ Kriteria tiap fase: `docs/04-roadmap.md`. Aturan kerja: `AGENTS.md`.
 - [x] `scripts/verify.sh` hijau, lalu berhenti dan minta OK user
 
 ## Log sesi
+- 2026-12-15: **Fase 4 selesai.** `ask` penuh: embed query → skor dense
+  terbaik < **0,3759** (kalibrasi Fase 3) ⇒ `Tidak ada di dokumen.` tanpa
+  memanggil chat; selain itu konteks = 4 chunk BM25 teratas (D28), prompt
+  bernomor berprovenans + preamble hanya-dari-konteks/anti-spekulasi-angka.
+  Agent Rig terverifikasi `rig-scout` (fitur facade `agent` ditambah,
+  `AgentBuilder::new(client.chat(model)).preamble(…).build()` sinkron,
+  `agent.prompt(…).await.output()`, `.chat()` bukan `.completion()` per
+  D10; D62). Retry chat maks. 3× backoff linear 2s/4s (D52). Sitasi
+  deterministik dicetak kode dari metadata (D14), dipersempit ke chunk
+  pemuat figur ≥6 digit yang dikutip jawaban dengan fallback semua konteks
+  tak-pernah-nol (D52); bila model sendiri abstain, `Sumber:` tidak
+  dicetak. Smoke live: Q7 negatif ⇒ abstain di gerbang dalam 51 dtk tanpa
+  LLM; Q5 positif ⇒ jawaban + `Sumber:` (TLKM hal. 98/2/4). Catatan
+  operasional: endpoint chat NVIDIA sempat 504 beruntun (3 percobaan ≈16
+  mnt gagal, percobaan berikutnya berhasil; tes live chat 553 dtk) —
+  retry existing adalah mitigasi resminya, bukan cacat jalur kode.
+  Soal numerik spesifik (Q1–Q4) tetap lemah di Fase 4 — jalur XBRL adalah
+  Fase 9, sesuai roadmap. `verify.sh` ALL GREEN. Berhenti di gerbang Fase 4.
 - 2026-12-15: **Fase 3 selesai.** Live dense dengan `NVIDIA_API_KEY` user
   (`.env` mode 600) setelah dua perbaikan berakar-bukti (D61): (1) fitur
   facade Rig ditambah `rustls` — tanpa TLS stack `rig-reqwest` berfitur
