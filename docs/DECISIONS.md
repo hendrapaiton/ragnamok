@@ -121,6 +121,26 @@ dipertahankan agar rujukan silang di dokumen lain tetap sah.
   di `VectorStore::search`. Cache JSON pensiun sebagai sumber kebenaran
   (tersisa hanya jalur impor migrasi). Dependensi: `rusqlite =0.32`
   bundled + `sqlite-vec =0.1.9` sesuai D41.
+- **D67 Pasca-Fase 9 irisan 2 (D42/D46/D47/D48)** — konteks jawaban kini
+  dua tahap (D42): 4 leksikal + 2 dense terisi sampai 6, dedup;
+  ranking dense dan gerbang abstain dibaca **pasca-filter emiten**
+  (deteksi dari token inti judul `PT …`, alias telekomunikasi→telkom;
+  D47). Dua varian reranker leksikal di atas BM25 top-100 diukur dan
+  **ditolak** (coverage v1 dan issuer/phrase v2 sama-sama menurunkan
+  golden recall@3 0,375→0,125; boost terbatas tak mengangkat baris
+  tabel rank ~400) — tahap leksikal mempertahankan urutan BM25.
+  Holdout 17 parafrase ditulis sebagai gerbang regresi CI: terukur
+  recall@3 **0,294 → gerbang ≥0,8 FAIL pada pipeline ini** (referensi
+  0,824 dicapai dengan chunker v9 mereka; holdout tidak dipakai tuning).
+  Isolasi `--dir` lengkap (D46) sudah dipenuhi mekanisme Fase 6/9
+  (validasi himpunan+hash kedua jalur, gagal-tertutup); irisan ini
+  menutup celah filter-emiten pada gerbang. Kalibrasi ulang D48 pada
+  pipeline terfilter: positif terlemah 0,5384 vs Q7 0,2457 → threshold
+  tetap **0,3921**. Judul sampul dipotong ke span `PT … Tbk`
+  (`CHUNKER_VERSION=4`, `PREFIX_VERSION=3`). Dua bug live diperbaiki:
+  store basi-prefix kini di-reset segera (bukan terpakai diam-diam,
+  dengan tes regresi), dan embedding per-batch retry 3× backoff
+  (502 provider saat re-embed 12 menit).
 
 ## Data & korpus
 - **D4 Prefix metadata** — teks embed selalu `[doc_id | title | section] text`;

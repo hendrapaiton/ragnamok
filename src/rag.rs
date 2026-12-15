@@ -21,7 +21,8 @@ use crate::ingest::Chunk;
 /// `Chunk::embedded_text()` changes; cached vectors with another version
 /// are invalid by signature (D19).
 /// v2 (Fase 7): title in the prefix is now the company name (`PT … Tbk`).
-pub const PREFIX_VERSION: u32 = 2;
+/// v3 (D42): title truncated to the `PT … Tbk` span.
+pub const PREFIX_VERSION: u32 = 3;
 
 /// Texts per embedding request (D24): the RPM budget counts requests.
 pub const EMBED_BATCH: usize = 32;
@@ -40,10 +41,6 @@ pub const DEFAULT_CHAT_MODEL: &str = "z-ai/glm-5.3-flash";
 /// 0.5384 vs Q7 0.2457 → midpoint 0.3921. (The later D48 value 0.37 belongs
 /// to the two-stage pipeline, a different distribution.)
 pub const ABSTAIN_THRESHOLD: f64 = 0.3921;
-
-/// How many BM25 chunks form the answer context (Fase 4 strategy D28:
-/// BM25 context, dense score as abstain gate).
-pub const CONTEXT_CHUNKS: usize = 4;
 
 pub struct Config {
     pub api_key: String,
@@ -227,6 +224,9 @@ impl RateLimiter {
 
 /// Embed texts in batches of `EMBED_BATCH` through the limiter. Order of
 /// the returned vectors matches the input (Rig's builder preserves it).
+/// Each batch retries up to 3 times with linear backoff (2s/4s) through
+/// the limiter — transient provider 429/502s must not lose a 12-minute
+/// corpus embedding (observed live in D42 re-embed).
 pub async fn embed_texts(config: &Config, texts: &[String]) -> Result<Vec<Vec<f64>>> {
     let model = config
         .embedding_client("passage")
@@ -234,13 +234,36 @@ pub async fn embed_texts(config: &Config, texts: &[String]) -> Result<Vec<Vec<f6
     let mut limiter = RateLimiter::new();
     let mut out: Vec<Vec<f64>> = Vec::with_capacity(texts.len());
     for (i, batch) in texts.chunks(EMBED_BATCH).enumerate() {
-        limiter.wait().await;
-        let docs = EmbeddingsBuilder::new(model.clone())
-            .documents(batch.iter().cloned())
-            .with_context(|| format!("building embedding documents (batch {i})"))?
-            .build()
-            .await
-            .with_context(|| format!("embedding batch {i} ({} texts)", batch.len()))?;
+        let mut docs = None;
+        let mut last_err: Option<anyhow::Error> = None;
+        for attempt in 1..=3u64 {
+            limiter.wait().await;
+            let built = EmbeddingsBuilder::new(model.clone())
+                .documents(batch.iter().cloned())
+                .with_context(|| format!("building embedding documents (batch {i})"))?
+                .build()
+                .await;
+            match built {
+                Ok(d) => {
+                    docs = Some(d);
+                    break;
+                }
+                Err(e) => {
+                    last_err = Some(
+                        anyhow::Error::from(e)
+                            .context(format!("embedding batch {i} ({} texts)", batch.len())),
+                    );
+                    if attempt < 3 {
+                        tokio::time::sleep(Duration::from_secs(2 * attempt)).await;
+                    }
+                }
+            }
+        }
+        let docs = match (docs, last_err) {
+            (Some(d), _) => d,
+            (None, Some(e)) => return Err(e),
+            (None, None) => anyhow::bail!("embedding batch {i} failed without error"),
+        };
         if docs.len() != batch.len() {
             anyhow::bail!(
                 "embedding batch {i}: expected {} vectors, got {}",
@@ -433,6 +456,19 @@ pub async fn ensure_vectors(
                 "migrated {} vectors from legacy JSON cache into SQLite store",
                 legacy.vectors.len()
             );
+            needs_init = false;
+        }
+    }
+    if needs_init {
+        // Stale signature without a migratable legacy cache: drop the old
+        // schema NOW (reusing its dim for the vec0 table), otherwise its
+        // vectors would be mistaken for current ones below.
+        if let Some(old) = &existing {
+            store.reset(&VectorInfo {
+                model: config.embed_model.clone(),
+                prefix_version: PREFIX_VERSION,
+                dim: old.dim,
+            })?;
             needs_init = false;
         }
     }
@@ -1349,6 +1385,45 @@ mod tests {
         assert_eq!(store.count().expect("count"), 2);
         let ids = store.ids().expect("ids");
         assert!(!ids.contains("stale"));
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn ensure_vectors_resets_stale_prefix_store() {
+        // Regression (caught by live smoke): a stale-prefix store whose
+        // chunk ids still match must be reset, not silently reused.
+        let dir = std::env::temp_dir().join(format!("idx-rag-stale-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("vectors.db");
+        let config = Config {
+            api_key: "key".to_string(),
+            base_url: DEFAULT_BASE_URL.to_string(),
+            embed_model: "m".to_string(),
+            chat_model: DEFAULT_CHAT_MODEL.to_string(),
+        };
+        let store = crate::store::VectorStore::open(&path).expect("open store");
+        store
+            .reset(&crate::store::VectorInfo {
+                model: "m".to_string(),
+                prefix_version: PREFIX_VERSION - 1,
+                dim: 2,
+            })
+            .expect("seed stale schema");
+        store.upsert("a", &[1.0, 0.0]).expect("upsert");
+        drop(store);
+        let (store, newly) = ensure_vectors(&config, &[], &path)
+            .await
+            .expect("ensure with empty chunks");
+        assert_eq!(newly, 0);
+        assert_eq!(store.count().expect("count"), 0, "stale vectors dropped");
+        assert_eq!(
+            store
+                .info()
+                .expect("info")
+                .expect("initialized")
+                .prefix_version,
+            PREFIX_VERSION
+        );
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 

@@ -71,6 +71,29 @@ pub const GOLDEN: &[GoldenQuestion] = &[
     },
 ];
 
+/// Holdout paraphrases of the golden facts (D42): same answers, different
+/// wording. Never used for tuning; regression gate is holdout recall@3
+/// on the reranked ranking (target >= 0.8 in the reference pipeline).
+pub const HOLDOUT: &[GoldenQuestion] = &[
+    GoldenQuestion { id: "H1", question: "Berapa jumlah aset yang dimiliki Bank Central Asia per tanggal 31 Maret 2025?", expected_file: "BBCA_FinancialStatement-2025-I.pdf", needle: Some("1,533,763,445") },
+    GoldenQuestion { id: "H2", question: "Berapa keuntungan bersih Bank Central Asia selama triwulan pertama 2025?", expected_file: "BBCA_Lapkeu_Mar25.pdf", needle: Some("14.146.990") },
+    GoldenQuestion { id: "H3", question: "Berapa total aset yang tercatat di laporan Telkom Indonesia pada 31 Maret 2025?", expected_file: "TLKM_FS_Bahasa_Q1_2025.pdf", needle: Some("299.546") },
+    GoldenQuestion { id: "H4", question: "Total assets GoTo Gojek Tokopedia pada akhir Maret 2025 sebesar berapa?", expected_file: "GOTO_LKFS_31Mar2025.pdf", needle: Some("43,740,723") },
+    GoldenQuestion { id: "H5", question: "Dokumen laporan keuangan mana yang berisi posisi keuangan konsolidasian Telkom per 31 Maret 2025?", expected_file: "TLKM_FS_Bahasa_Q1_2025.pdf", needle: Some("laporan posisi keuangan") },
+    GoldenQuestion { id: "H6", question: "Berapa pendapatan bunga dan syariah yang diperoleh Bank Central Asia di kuartal I 2025?", expected_file: "BBCA_Lapkeu_Mar25.pdf", needle: Some("24.366.718") },
+    GoldenQuestion { id: "H7", question: "Nilai total aset Bank Central Asia per 31 Maret 2025 berapa juta rupiah?", expected_file: "BBCA_FinancialStatement-2025-I.pdf", needle: Some("1,533,763,445") },
+    GoldenQuestion { id: "H8", question: "Current assets GoTo Gojek Tokopedia pada 31 Maret 2025 berapa?", expected_file: "GOTO_LKFS_31Mar2025.pdf", needle: Some("26,961,088") },
+    GoldenQuestion { id: "H9", question: "Berapa aset tidak lancar Telkom Indonesia pada tanggal 31 Maret 2025?", expected_file: "TLKM_FS_Bahasa_Q1_2025.pdf", needle: Some("236.067") },
+    GoldenQuestion { id: "H10", question: "Laba bersih yang dihasilkan Bank Central Asia selama tiga bulan pertama 2025 adalah berapa?", expected_file: "BBCA_Lapkeu_Mar25.pdf", needle: Some("14.146.990") },
+    GoldenQuestion { id: "H11", question: "Aset total GoTo Gojek Tokopedia per 31 Maret 2025 dalam juta rupiah adalah berapa?", expected_file: "GOTO_LKFS_31Mar2025.pdf", needle: Some("43,740,723") },
+    GoldenQuestion { id: "H12", question: "Total aktiva Telkom Indonesia per 31 Maret 2025 berapa miliar rupiah?", expected_file: "TLKM_FS_Bahasa_Q1_2025.pdf", needle: Some("299.546") },
+    GoldenQuestion { id: "H13", question: "Pendapatan bunga dan syariah Bank Central Asia untuk kuartal pertama 2025 sebesar apa?", expected_file: "BBCA_Lapkeu_Mar25.pdf", needle: Some("24.366.718") },
+    GoldenQuestion { id: "H14", question: "Jumlah aset lancar GoTo Gojek Tokopedia tanggal 31 Maret 2025 berapa?", expected_file: "GOTO_LKFS_31Mar2025.pdf", needle: Some("26,961,088") },
+    GoldenQuestion { id: "H15", question: "Non-current assets Telkom Indonesia per 31 Maret 2025 berapa?", expected_file: "TLKM_FS_Bahasa_Q1_2025.pdf", needle: Some("236.067") },
+    GoldenQuestion { id: "H16", question: "Di dokumen apa laporan posisi keuangan Bank Central Asia per 31 Maret 2025 dimuat?", expected_file: "BBCA_Lapkeu_Mar25.pdf", needle: Some("laporan posisi keuangan") },
+    GoldenQuestion { id: "H17", question: "Dokumen apa yang memuat laporan posisi keuangan GoTo Gojek Tokopedia per 31 Maret 2025?", expected_file: "GOTO_LKFS_31Mar2025.pdf", needle: Some("laporan posisi keuangan") },
+];
+
 fn normalized(text: &str) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()
@@ -103,16 +126,25 @@ pub struct EvalReport {
     pub mrr: f64,
 }
 
-/// Evaluate a ranking function: `rank` maps question text to chunk ids in
-/// ranked order. Negative questions are skipped.
+/// Evaluate the golden set with a ranking function.
 pub fn evaluate<F: Fn(&str) -> Vec<String>>(chunks: &[Chunk], rank: F) -> EvalReport {
+    evaluate_set(GOLDEN, chunks, rank)
+}
+
+/// Evaluate any question set: `rank` maps question text to chunk ids in
+/// ranked order. Negative questions (needle `None`) are skipped.
+pub fn evaluate_set<F: Fn(&str) -> Vec<String>>(
+    questions: &[GoldenQuestion],
+    chunks: &[Chunk],
+    rank: F,
+) -> EvalReport {
     let by_id: std::collections::HashMap<&str, &Chunk> =
         chunks.iter().map(|c| (c.chunk_id.as_str(), c)).collect();
     let mut per_question = Vec::new();
     let mut hits_at_3 = 0usize;
     let mut rr_sum = 0.0f64;
     let mut positives = 0usize;
-    for q in GOLDEN.iter().filter(|q| q.needle.is_some()) {
+    for q in questions.iter().filter(|q| q.needle.is_some()) {
         positives += 1;
         let ranked = rank(q.question);
         let hit_rank = ranked
@@ -186,5 +218,7 @@ mod tests {
         assert_eq!(GOLDEN.len(), 9);
         assert_eq!(GOLDEN.iter().filter(|q| q.needle.is_none()).count(), 1);
         assert_eq!(GOLDEN[6].id, "Q7");
+        assert_eq!(HOLDOUT.len(), 17);
+        assert!(HOLDOUT.iter().all(|q| q.needle.is_some()));
     }
 }

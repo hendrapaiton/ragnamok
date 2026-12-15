@@ -304,7 +304,8 @@ pub const MAX_CHARS: usize = 500;
 /// manifest entries built by older logic are reprocessed on sync.
 /// v2 (Fase 7): title comes from the company name (`PT … Tbk`) when present.
 /// v3 (Fase 8): per-page extraction selection (plain for table pages).
-pub const CHUNKER_VERSION: u32 = 3;
+/// v4 (D42): company title truncated to the `PT … Tbk` span.
+pub const CHUNKER_VERSION: u32 = 4;
 
 /// Numeric-token ratio at or above which a page counts as a table page and
 /// uses plain extraction. D35's sweep adopted 0.08 on the old pipeline;
@@ -383,8 +384,12 @@ pub fn extract_title(pages: &[PageText], fallback: &str) -> String {
             if lower.contains("tbk")
                 && (lower.contains("pt ") || lower.trim_start().starts_with("pt"))
             {
-                if let Some(end) = lower.find("tbk") {
-                    return t[..end + 3].trim().to_string();
+                // Keep only the company span: from "PT" to "Tbk" (cover
+                // letters prefix lines like "Dokumen ini merupakan ...").
+                let start = lower.find("pt ").unwrap_or(0);
+                let end = lower.find("tbk").map(|i| i + 3).unwrap_or(t.len());
+                if let Some(span) = t.get(start..end) {
+                    return span.trim().to_string();
                 }
                 return t.to_string();
             }
@@ -1105,7 +1110,7 @@ mod tests {
         )];
         assert_eq!(
             extract_title(&pages, "x.pdf"),
-            "Perusahaan Perseroan (Persero) PT Telekomunikasi Indonesia Tbk"
+            "PT Telekomunikasi Indonesia Tbk"
         );
     }
 

@@ -231,6 +231,37 @@ async fn main() -> anyhow::Result<()> {
                     "  recall@3 = {:.3}  MRR = {:.3}",
                     report.recall_at_3, report.mrr
                 );
+                // D42: lexical reranking over BM25 top-100 (golden + holdout).
+                let rerank = |q: &str| {
+                    retrieval::reranked_search(&index, &chunks, q)
+                        .iter()
+                        .map(|(i, _)| chunks[*i].chunk_id.clone())
+                        .collect::<Vec<String>>()
+                };
+                let rreport = eval::evaluate(&chunks, rerank);
+                println!("reranked leksikal (D42) golden:");
+                for r in &rreport.per_question {
+                    match r.hit_rank {
+                        Some(rank) => println!("  {}: hit rank {rank}", r.id),
+                        None => println!("  {}: miss", r.id),
+                    }
+                }
+                println!(
+                    "  recall@3 = {:.3}  MRR = {:.3}",
+                    rreport.recall_at_3, rreport.mrr
+                );
+                let hreport = eval::evaluate_set(eval::HOLDOUT, &chunks, rerank);
+                println!(
+                    "  holdout ({} soal): recall@3 = {:.3}  MRR = {:.3}  [gerbang CI >= 0.8: {}]",
+                    eval::HOLDOUT.len(),
+                    hreport.recall_at_3,
+                    hreport.mrr,
+                    if hreport.recall_at_3 >= 0.8 {
+                        "PASS"
+                    } else {
+                        "FAIL"
+                    }
+                );
                 if *bm25_only {
                     println!("dense: skipped (--bm25-only)");
                 } else {
@@ -255,11 +286,22 @@ async fn main() -> anyhow::Result<()> {
                             );
                             let mut rankings: std::collections::HashMap<&str, Vec<String>> =
                                 std::collections::HashMap::new();
+                            let by_id: std::collections::HashMap<&str, &ingest::Chunk> =
+                                chunks.iter().map(|c| (c.chunk_id.as_str(), c)).collect();
                             let mut positive_best: Vec<f64> = Vec::new();
                             let mut negative_best = 0.0f64;
                             for q in eval::GOLDEN {
                                 let qv = rag::embed_query(&config, q.question).await?;
-                                let hits = store.search(&qv, chunks.len())?;
+                                let mut hits = store.search(&qv, chunks.len())?;
+                                // D47: dense ranking and abstain calibration
+                                // are read AFTER the issuer filter.
+                                if let Some(core) = retrieval::detect_issuer(q.question, &chunks) {
+                                    hits.retain(|(id, _)| {
+                                        by_id.get(id.as_str()).is_some_and(|c| {
+                                            retrieval::chunk_matches_issuer(c, &core)
+                                        })
+                                    });
+                                }
                                 let best = hits.first().map(|h| h.1).unwrap_or(0.0);
                                 if q.needle.is_some() {
                                     positive_best.push(best);
@@ -340,9 +382,16 @@ async fn main() -> anyhow::Result<()> {
                     rag::ensure_vectors(&config, &chunks, &store::VectorStore::default_db_path())
                         .await?;
                 let qv = rag::embed_query(&config, question).await?;
-                let hits = store.search(&qv, 5)?;
                 let by_id: std::collections::HashMap<&str, &ingest::Chunk> =
                     chunks.iter().map(|c| (c.chunk_id.as_str(), c)).collect();
+                let mut hits = store.search(&qv, chunks.len())?;
+                if let Some(core) = retrieval::detect_issuer(question, &chunks) {
+                    hits.retain(|(id, _)| {
+                        by_id
+                            .get(id.as_str())
+                            .is_some_and(|c| retrieval::chunk_matches_issuer(c, &core))
+                    });
+                }
                 println!("top {} dense untuk: {question}", hits.len().min(5));
                 for (id, score) in hits.iter().take(5) {
                     let Some(c) = by_id.get(id.as_str()) else {
@@ -384,18 +433,31 @@ async fn main() -> anyhow::Result<()> {
                     rag::ensure_vectors(&config, &chunks, &store::VectorStore::default_db_path())
                         .await?;
                 let qv = rag::embed_query(&config, question).await?;
-                let best_dense = store.search(&qv, 1)?.first().map(|h| h.1).unwrap_or(0.0);
+                // D42/D47: dense ranking and the abstain gate read the
+                // issuer-filtered hits, then context is two-stage (4
+                // reranked lexical + dense fill to 6).
+                let by_id: std::collections::HashMap<&str, &ingest::Chunk> =
+                    chunks.iter().map(|c| (c.chunk_id.as_str(), c)).collect();
+                let mut dense_hits = store.search(&qv, chunks.len())?;
+                if let Some(core) = retrieval::detect_issuer(question, &chunks) {
+                    dense_hits.retain(|(id, _)| {
+                        by_id
+                            .get(id.as_str())
+                            .is_some_and(|c| retrieval::chunk_matches_issuer(c, &core))
+                    });
+                }
+                let best_dense = dense_hits.first().map(|h| h.1).unwrap_or(0.0);
                 if rag::should_abstain(best_dense) {
                     println!("Tidak ada di dokumen.");
                     return Ok(());
                 }
                 let index = retrieval::Bm25Index::build(&chunks);
-                let context: Vec<ingest::Chunk> = index
-                    .search(question)
-                    .iter()
-                    .take(rag::CONTEXT_CHUNKS)
-                    .map(|(i, _)| chunks[*i].clone())
-                    .collect();
+                let reranked = retrieval::reranked_search(&index, &chunks, question);
+                let context: Vec<ingest::Chunk> =
+                    retrieval::two_stage_context(&reranked, &dense_hits, &chunks)
+                        .iter()
+                        .map(|i| chunks[*i].clone())
+                        .collect();
                 let prompt = rag::build_answer_prompt(question, &context);
                 let answer = rag::answer_with_context(&config, &prompt).await?;
                 println!("{}", answer.trim());
