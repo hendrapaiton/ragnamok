@@ -140,6 +140,262 @@ pub fn read_pdf_columns(path: &Path) -> Result<Vec<PageText>> {
         .collect())
 }
 
+/// Maximum chunk size in characters (D33).
+pub const MAX_CHARS: usize = 500;
+
+/// One chunk of a document with its provenance metadata (contract in
+/// `docs/01-architecture.md`).
+pub struct Chunk {
+    /// Stable FNV-1a hash (D19), hex-encoded.
+    pub chunk_id: String,
+    /// Path relative to the corpus root (Fase 6 manifest fills this;
+    /// Fase 2 CLI passes the file name).
+    pub doc_id: String,
+    /// Cover title when detected, else the file name.
+    pub title: String,
+    /// Original file name.
+    pub file: String,
+    /// 1-based page number.
+    pub page: u32,
+    /// Heading in effect for this chunk, when detected.
+    pub section: Option<String>,
+    /// Original chunk text.
+    pub text: String,
+}
+
+impl Chunk {
+    /// Text actually embedded/searched: metadata prefix + chunk text, so a
+    /// bare table fragment still names its document and section (D4/D42).
+    pub fn embedded_text(&self) -> String {
+        format!(
+            "[{} | {} | {}] {}",
+            self.doc_id,
+            self.title,
+            self.section.as_deref().unwrap_or("-"),
+            self.text
+        )
+    }
+}
+
+/// FNV-1a 64-bit hash. Explicit instead of `DefaultHasher`, whose output is
+/// not guaranteed stable across compiler versions (D19).
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// Title from the cover: prefer a "Laporan Keuangan" line on page 1
+/// (cover letters often start with a document number instead), else the
+/// first reasonably long alphabetic line, else the file name.
+pub fn extract_title(pages: &[PageText], fallback: &str) -> String {
+    if let Some(first) = pages.first() {
+        let lines: Vec<&str> = first
+            .text
+            .lines()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .collect();
+        if let Some(t) = lines
+            .iter()
+            .take(15)
+            .find(|t| t.to_lowercase().contains("laporan keuangan"))
+        {
+            return t.to_string();
+        }
+        if let Some(t) = lines
+            .iter()
+            .find(|t| t.chars().count() >= 10 && t.chars().any(|c| c.is_alphabetic()))
+        {
+            return t.to_string();
+        }
+    }
+    fallback.to_string()
+}
+
+/// Letter-tracked headings arrive as one letter per fragment (docs/02
+/// pitfall 1). When most tokens are single characters, the line is one
+/// tracked heading: join it back without spaces.
+fn join_spaced_letters(line: &str) -> String {
+    let toks: Vec<&str> = line.split_whitespace().collect();
+    if toks.len() >= 4 {
+        let single = toks.iter().filter(|t| t.chars().count() == 1).count();
+        if single * 100 >= toks.len() * 60 {
+            return toks.concat();
+        }
+    }
+    line.to_string()
+}
+
+/// A heading line is short, does not end like a sentence, and is mostly
+/// uppercase letters.
+fn is_heading(line: &str) -> bool {
+    let t = line.trim();
+    let len = t.chars().count();
+    if !(3..=80).contains(&len) || t.ends_with(['.', ',', ';']) {
+        return false;
+    }
+    let alpha: Vec<char> = t.chars().filter(|c| c.is_alphabetic()).collect();
+    if alpha.len() < 3 {
+        return false;
+    }
+    let upper = alpha.iter().filter(|c| c.is_uppercase()).count();
+    upper * 10 >= alpha.len() * 7
+}
+
+/// Split an overlong line into `MAX_CHARS` character pieces.
+fn split_long_line(line: &str) -> Vec<String> {
+    let chars: Vec<char> = line.chars().collect();
+    if chars.len() <= MAX_CHARS {
+        return vec![line.to_string()];
+    }
+    chars
+        .chunks(MAX_CHARS)
+        .map(|c| c.iter().collect())
+        .collect()
+}
+
+/// Fallback chunking (structure detection failed for a page): sliding
+/// windows of `MAX_CHARS` characters with 100 characters of overlap.
+fn sliding_window_chunks(text: &str) -> Vec<String> {
+    const STEP: usize = MAX_CHARS - 100;
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut start = 0;
+    loop {
+        let end = (start + MAX_CHARS).min(chars.len());
+        out.push(chars[start..end].iter().collect());
+        if end == chars.len() {
+            break;
+        }
+        start += STEP;
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_chunk(
+    chunks: &mut Vec<Chunk>,
+    occurrence: &mut std::collections::HashMap<(u32, String), usize>,
+    doc_id: &str,
+    title: &str,
+    file: &str,
+    page: u32,
+    section: &Option<String>,
+    text: String,
+) {
+    if text.trim().is_empty() {
+        return;
+    }
+    let sec_key = section.clone().unwrap_or_default();
+    let entry = occurrence.entry((page, sec_key.clone())).or_insert(0);
+    let idx = *entry;
+    *entry += 1;
+    let hash_input = format!("{doc_id}\0{page}\0{sec_key}\0{idx}\0{text}");
+    chunks.push(Chunk {
+        chunk_id: format!("{:016x}", fnv1a64(hash_input.as_bytes())),
+        doc_id: doc_id.to_string(),
+        title: title.to_string(),
+        file: file.to_string(),
+        page,
+        section: section.clone(),
+        text,
+    });
+}
+
+/// Generic chunker (D31): pack lines up to `MAX_CHARS`, flush at detected
+/// headings (which also become the running `section`) and at page ends.
+/// Pages whose structure yields nothing fall back to sliding windows.
+pub fn chunk_document(doc_id: &str, title: &str, file: &str, pages: &[PageText]) -> Vec<Chunk> {
+    let mut chunks: Vec<Chunk> = Vec::new();
+    let mut occurrence: std::collections::HashMap<(u32, String), usize> =
+        std::collections::HashMap::new();
+    let mut section: Option<String> = None;
+
+    for page in pages {
+        let before = chunks.len();
+        let mut cur = String::new();
+        let mut cur_chars = 0usize;
+        for raw_line in page.text.lines() {
+            let line = join_spaced_letters(raw_line.trim());
+            if line.is_empty() {
+                continue;
+            }
+            if is_heading(&line) {
+                if !cur.is_empty() {
+                    make_chunk(
+                        &mut chunks,
+                        &mut occurrence,
+                        doc_id,
+                        title,
+                        file,
+                        page.page,
+                        &section,
+                        std::mem::take(&mut cur),
+                    );
+                    cur_chars = 0;
+                }
+                section = Some(line.clone());
+            }
+            for piece in split_long_line(&line) {
+                let add = piece.chars().count();
+                if !cur.is_empty() && cur_chars + 1 + add > MAX_CHARS {
+                    make_chunk(
+                        &mut chunks,
+                        &mut occurrence,
+                        doc_id,
+                        title,
+                        file,
+                        page.page,
+                        &section,
+                        std::mem::take(&mut cur),
+                    );
+                    cur_chars = 0;
+                }
+                if !cur.is_empty() {
+                    cur.push('\n');
+                    cur_chars += 1;
+                }
+                cur.push_str(&piece);
+                cur_chars += add;
+            }
+        }
+        if !cur.is_empty() {
+            make_chunk(
+                &mut chunks,
+                &mut occurrence,
+                doc_id,
+                title,
+                file,
+                page.page,
+                &section,
+                cur,
+            );
+        }
+        if chunks.len() == before && !page.text.trim().is_empty() {
+            for window in sliding_window_chunks(&page.text) {
+                make_chunk(
+                    &mut chunks,
+                    &mut occurrence,
+                    doc_id,
+                    title,
+                    file,
+                    page.page,
+                    &section,
+                    window,
+                );
+            }
+        }
+    }
+    chunks
+}
+
 /// Find the widest empty vertical band near the page middle. Returns its
 /// center x coordinate, or `None` when no gutter of at least 20pt exists.
 fn find_gutter(glyphs: &[Glyph], page_width: f64) -> Option<f64> {
@@ -389,5 +645,179 @@ mod tests {
             words > 1000,
             "column extraction yields real text ({words} words)"
         );
+    }
+
+    fn synthetic_page(page: u32, text: &str) -> PageText {
+        PageText {
+            page,
+            text: text.to_string(),
+        }
+    }
+
+    #[test]
+    fn title_prefers_laporan_keuangan_line() {
+        let pages = vec![synthetic_page(
+            1,
+            "Nomor Surat 008/ACT/2025\nJakarta, 12 April 2025\nLaporan Keuangan Konsolidasian",
+        )];
+        assert_eq!(
+            extract_title(&pages, "x.pdf"),
+            "Laporan Keuangan Konsolidasian"
+        );
+        let pages = vec![synthetic_page(1, "PT Contoh Tbk")];
+        assert_eq!(extract_title(&pages, "x.pdf"), "PT Contoh Tbk");
+        assert_eq!(extract_title(&[], "x.pdf"), "x.pdf");
+    }
+
+    #[test]
+    fn heading_detection_rules() {
+        assert!(is_heading("LAPORAN POSISI KEUANGAN KONSOLIDASIAN"));
+        assert!(!is_heading("Total aset 1.533.763.445"));
+        assert!(!is_heading(
+            "Jumlah aset pada tanggal 31 Maret 2025 adalah:"
+        ));
+        assert!(!is_heading("x"));
+    }
+
+    #[test]
+    fn spaced_letters_rejoin_into_heading() {
+        assert_eq!(
+            join_spaced_letters("L A P O R A N P O S I S I"),
+            "LAPORANPOSISI"
+        );
+        assert_eq!(
+            join_spaced_letters("Total aset pada 31 Maret 2025"),
+            "Total aset pada 31 Maret 2025"
+        );
+    }
+
+    #[test]
+    fn packing_respects_max_chars_and_tracks_section() {
+        let long_line = "a".repeat(1200);
+        let pages = vec![
+            synthetic_page(
+                1,
+                "LAPORAN POSISI KEUANGAN\nbaris biasa satu\nbaris biasa dua",
+            ),
+            synthetic_page(2, &long_line),
+        ];
+        let chunks = chunk_document("doc.pdf", "Doc", "doc.pdf", &pages);
+        assert!(!chunks.is_empty());
+        for c in &chunks {
+            assert!(
+                c.text.chars().count() <= MAX_CHARS,
+                "chunk exceeds MAX_CHARS: {} chars",
+                c.text.chars().count()
+            );
+            assert_eq!(c.doc_id, "doc.pdf");
+        }
+        let first = chunks
+            .iter()
+            .find(|c| c.text.contains("baris biasa satu"))
+            .expect("first body chunk");
+        assert_eq!(first.page, 1);
+        assert_eq!(
+            first.section.as_deref(),
+            Some("LAPORAN POSISI KEUANGAN"),
+            "section comes from the detected heading"
+        );
+        // The 1200-char line becomes at least 3 chunks on page 2.
+        assert!(chunks.iter().filter(|c| c.page == 2).count() >= 3);
+        // Embedded text carries the metadata prefix contract (docs/01).
+        assert!(first
+            .embedded_text()
+            .starts_with("[doc.pdf | Doc | LAPORAN POSISI KEUANGAN] "));
+    }
+
+    #[test]
+    fn chunk_ids_are_stable_and_unique() {
+        let pages = vec![synthetic_page(
+            1,
+            "Heading Satu\nisi satu\nisi dua\nHeading Dua\nisi tiga",
+        )];
+        let a = chunk_document("d.pdf", "T", "d.pdf", &pages);
+        let b = chunk_document("d.pdf", "T", "d.pdf", &pages);
+        let ids_a: Vec<&str> = a.iter().map(|c| c.chunk_id.as_str()).collect();
+        let ids_b: Vec<&str> = b.iter().map(|c| c.chunk_id.as_str()).collect();
+        assert_eq!(ids_a, ids_b, "chunk_id must be deterministic (D19)");
+        let mut uniq = ids_a.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(uniq.len(), ids_a.len(), "chunk_ids unique per document");
+        for id in &ids_a {
+            assert_eq!(id.len(), 16, "FNV-1a 64 as 16 hex chars");
+        }
+    }
+
+    #[test]
+    fn sliding_window_fallback_covers_text_with_overlap() {
+        let text: String = (0..1000)
+            .map(|i| char::from_digit(i % 10, 10).unwrap())
+            .collect();
+        let windows = sliding_window_chunks(&text);
+        assert!(windows.len() >= 2);
+        assert!(windows.iter().all(|w| w.chars().count() <= MAX_CHARS));
+        assert!(windows[0].starts_with("0123456789"));
+        assert!(windows.last().expect("last window").ends_with("56789"));
+    }
+
+    /// Fase 2 criterion: golden facts land in a chunk whose metadata points
+    /// at the right document and page (pages from column extraction, which
+    /// is what the generic chunker consumes).
+    #[test]
+    fn golden_facts_in_correct_chunks() {
+        let cases: [(&str, &str); 7] = [
+            ("BBCA_FinancialStatement-2025-I.pdf", "1,533,763,445"),
+            ("BBCA_Lapkeu_Mar25.pdf", "14.146.990"),
+            ("TLKM_FS_Bahasa_Q1_2025.pdf", "299.546"),
+            ("GOTO_LKFS_31Mar2025.pdf", "43,740,723"),
+            ("BBCA_Lapkeu_Mar25.pdf", "24.366.718"),
+            ("GOTO_LKFS_31Mar2025.pdf", "26,961,088"),
+            ("TLKM_FS_Bahasa_Q1_2025.pdf", "236.067"),
+        ];
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/IDX_Financial_Statements");
+        for (file, needle) in cases {
+            let pages = read_pdf_columns(&dir.join(file)).expect("extraction succeeds");
+            let expected_page = pages
+                .iter()
+                .find(|p| normalized(&p.text).contains(needle))
+                .map(|p| p.page)
+                .expect("needle on some page");
+            let title = extract_title(&pages, file);
+            let chunks = chunk_document(file, &title, file, &pages);
+            let hit = chunks
+                .iter()
+                .find(|c| normalized(&c.text).contains(needle))
+                .unwrap_or_else(|| panic!("{file} must contain {needle} in some chunk"));
+            assert_eq!(hit.doc_id, file, "{file} {needle}: doc_id");
+            assert_eq!(hit.file, file, "{file} {needle}: file");
+            assert_eq!(hit.page, expected_page, "{file} {needle}: page");
+        }
+    }
+
+    /// Fase 2 invariant over the whole corpus (plain pages are enough: the
+    /// chunker is mode-agnostic).
+    #[test]
+    fn all_corpus_chunkable_within_limits() {
+        for pdf in corpus_pdfs() {
+            let file = pdf
+                .file_name()
+                .expect("file name")
+                .to_string_lossy()
+                .into_owned();
+            let pages = read_pdf(&pdf).expect("extraction succeeds");
+            let chunks = chunk_document(&file, &file, &file, &pages);
+            assert!(!chunks.is_empty(), "{file}: no chunks");
+            let mut ids: Vec<&str> = chunks.iter().map(|c| c.chunk_id.as_str()).collect();
+            assert!(ids.iter().all(|c| c.len() == 16), "{file}: chunk_id shape");
+            let total = ids.len();
+            ids.sort();
+            ids.dedup();
+            assert_eq!(ids.len(), total, "{file}: chunk_ids unique");
+            assert!(
+                chunks.iter().all(|c| c.text.chars().count() <= MAX_CHARS),
+                "{file}: a chunk exceeds MAX_CHARS"
+            );
+        }
     }
 }

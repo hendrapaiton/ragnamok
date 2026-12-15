@@ -1,8 +1,8 @@
 # PROGRESS — status terkini (baca ini dulu)
 
-Terakhir diperbarui: 2026-12-15 — Fase 1 (PDF ke teks) selesai dan
+Terakhir diperbarui: 2026-12-15 — Fase 2 (chunk + metadata) selesai dan
 `scripts/verify.sh` hijau penuh; posisi eksekusi berhenti di gerbang
-Fase 1 menunggu OK user untuk Fase 2. (Reset titik mulai dari 0, penataan
+Fase 2 menunggu OK user untuk Fase 3. (Reset titik mulai dari 0, penataan
 ulang repo D55/D56, audit konsistensi S1–S9/B1–B3/R1–R7, dan pin eksak
 plugin Superpowers D59 tetap tercatat di Log sesi.)
 
@@ -11,7 +11,7 @@ plugin Superpowers D59 tetap tercatat di Log sesi.)
 > **Baca status dalam dua lapis — jangan tertukar.**
 > - **Posisi kini (checkout ini): mulai dari 0.** Kotak centang di bawah
 >   adalah satu-satunya penanda progres eksekusi di checkout ini; saat ini
->   Fase 1 selesai, Fase 2 belum dikerjakan (menunggu OK user).
+>   Fase 2 selesai, Fase 3 belum dikerjakan (menunggu OK user).
 > - **Status rujukan (`docs/04-roadmap.md`): keadaan akhir yang pernah
 >   dicapai proyek** sebelum repo ditata ulang untuk mulai dari 0
 >   (D55/D56) — perilaku sistem tercatat sampai D52, keputusan sampai D59.
@@ -23,9 +23,10 @@ plugin Superpowers D59 tetap tercatat di Log sesi.)
       *(rujukan docs/04: selesai)*
 - [x] Fase 1: PDF ke teks — selesai di checkout ini (lihat Log sesi)
       *(rujukan: selesai)*
-- [ ] Fase 2: Chunk + metadata *(rujukan: selesai, digenerikkan lagi di Fase 6)*
-      ← berikutnya, menunggu OK user
+- [x] Fase 2: Chunk + metadata — selesai di checkout ini (lihat Log sesi)
+      *(rujukan: selesai, digenerikkan lagi di Fase 6)*
 - [ ] Fase 3: Embedding dan retrieval (tanpa LLM) *(rujukan: selesai)*
+      ← berikutnya, menunggu OK user
 - [ ] Fase 4: Jawaban dengan sitasi *(rujukan: selesai)*
 - [ ] Fase 5 (stretch): Murni Rust *(rujukan: selesai sebagai audit)*
 - [ ] Fase 6: Korpus generik + sync manifest *(rujukan: selesai)*
@@ -52,6 +53,29 @@ Kriteria tiap fase: `docs/04-roadmap.md`. Aturan kerja: `AGENTS.md`.
 - [x] `scripts/verify.sh` hijau, lalu berhenti dan minta OK user
 
 ## Log sesi
+- 2026-12-15: **Fase 2 selesai.** Chunker generik di `src/ingest.rs`:
+  `Chunk{chunk_id, doc_id, title, file, page, section, text}` sesuai kontrak
+  `docs/01`; packing baris ≤500 char (`MAX_CHARS`, D33) dengan flush di
+  heading terdeteksi (≥70% huruf kapital, ≤80 char, tanpa tanda akhir
+  kalimat — heading menjadi `section` berjalan) dan di akhir halaman;
+  baris >500 char dipecah per 500 char; baris heading letter-tracked
+  digabung kembali dulu (`join_spaced_letters`, jebakan `docs/02` #1);
+  fallback jendela geser 500/overlap-100 bila struktur halaman gagal
+  menghasilkan chunk. Judul sampul: preferensi baris "Laporan Keuangan"
+  di halaman 1 (surat pengantar sering mulai dari "Nomor Surat…"), lalu
+  baris panjang pertama, lalu nama file. `chunk_id` FNV-1a atas
+  `(doc_id, page, section, indeks kemunculan, text)` hex 16 char (D19) —
+  eksplisit, bukan `DefaultHasher`. `Chunk::embedded_text()` = prefix
+  `[doc_id | title | section|-] text` (kontrak `docs/01`, D4). CLI:
+  `ingest --dump-chunks` mencetak ringkasan per dokumen + contoh chunk
+  pertama (id, halaman, file, awalan teks embed) — total terukur
+  **12.071 chunk** dari 8 dokumen (versi chunker awal; jumlah rujukan
+  ±9.853 adalah hasil chunker D31 yang lebih lanjut, diukur ulang di
+  Fase 6). Tes (14 passed): fakta emas Q1–Q4/Q6/Q8/Q9 berada di chunk
+  dengan `doc_id`/`file`/`page` benar vs halaman ekstraksi kolomnya;
+  seluruh korpus ter-chunk ≤500 char dengan `chunk_id` unik & stabil;
+  unit heading/packing/section/fallback/judul. `verify.sh` ALL GREEN.
+  Berhenti di gerbang Fase 2.
 - 2026-12-15: **Fase 1 selesai.** Benchmark dua crate pada 3 file korpus vs
   oracle `pdftotext -layout` (scratch di luar repo, sudah dibuang; `lopdf`
   tidak masuk `Cargo.toml` proyek): recall kata pdf-extract 0,999–1,000 dan

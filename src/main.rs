@@ -28,6 +28,9 @@ enum Command {
         /// With --dump, use coordinate columns instead of plain order.
         #[arg(long)]
         columns: bool,
+        /// Print a chunking summary per corpus PDF and exit (Fase 2).
+        #[arg(long)]
+        dump_chunks: bool,
     },
     /// Answer a question from the built index (never syncs, D40).
     Ask {
@@ -40,8 +43,50 @@ fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let _ = &cli.dir;
     match &cli.command {
-        Command::Ingest { dump, columns } => {
-            if let Some(path) = dump {
+        Command::Ingest {
+            dump,
+            columns,
+            dump_chunks,
+        } => {
+            if *dump_chunks {
+                let dir = cli
+                    .dir
+                    .as_deref()
+                    .unwrap_or("data/IDX_Financial_Statements");
+                let mut pdfs: Vec<PathBuf> = std::fs::read_dir(dir)
+                    .with_context(|| format!("reading corpus dir {dir}"))?
+                    .filter_map(|e| e.ok().map(|e| e.path()))
+                    .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("pdf")))
+                    .collect();
+                pdfs.sort();
+                for path in &pdfs {
+                    let file = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    match ingest::read_pdf_columns(path) {
+                        Ok(pages) => {
+                            let title = ingest::extract_title(&pages, &file);
+                            let chunks = ingest::chunk_document(&file, &title, &file, &pages);
+                            println!(
+                                "{file}: {} halaman, {} chunk, judul: {title}",
+                                pages.len(),
+                                chunks.len()
+                            );
+                            if let Some(c) = chunks.first() {
+                                println!(
+                                    "  contoh: {} hal. {} file={} embed={:.80}",
+                                    c.chunk_id,
+                                    c.page,
+                                    c.file,
+                                    c.embedded_text()
+                                );
+                            }
+                        }
+                        Err(e) => eprintln!("{file}: ERROR {e:#}"),
+                    }
+                }
+            } else if let Some(path) = dump {
                 let pages = if *columns {
                     ingest::read_pdf_columns(path)
                 } else {
