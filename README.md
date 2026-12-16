@@ -12,7 +12,7 @@ one phase per session, Rig APIs always verified against the pinned source
 (`rig-scout`), and the `scripts/verify.sh` gate must be green before a
 phase counts as done. **The official roadmap (Phases 0–9 + post-Phase-9
 D38–D52) is complete** in this checkout — status and open limitations are
-recorded in `PROGRESS.md` and `docs/DECISIONS.md` (D1–D69).
+recorded in `PROGRESS.md` and `docs/DECISIONS.md` (D1–D70).
 
 ## How it answers (three layers)
 
@@ -108,7 +108,7 @@ Local state (never committed): `index_cache/` (chunk manifest, XBRL cache,
 04 roadmap (per-phase criteria + execution order; completion/gate-stop
 recorded there) · 05 evaluation · 06 NVIDIA models & RPM budget ·
 07 host resources · 08 Phase 5 audit · 09 study notes ·
-10 XBRL spike · `DECISIONS.md` (decision log D1–D69)
+10 XBRL spike · `DECISIONS.md` (decision log D1–D70)
 
 Agent support files live in `AGENTS.md` (the main rules) and `.opencode/`
 (agents: `rig-scout`, `reviewer`, `tutor`; commands: `next`, `phase-done`,

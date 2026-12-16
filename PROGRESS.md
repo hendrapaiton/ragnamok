@@ -65,6 +65,9 @@ Per-phase criteria: `docs/04-roadmap.md`. Working rules: `AGENTS.md`.
 - [x] `scripts/verify.sh` green, then stop and ask the user
 
 ## Session log
+- 2026-12-16: **MIT license added (D70).** Root `LICENSE` (MIT,
+  copyright Hendra Dwi Saputra) + `license = "MIT"` in `Cargo.toml`.
+  `verify.sh` ALL GREEN.
 - 2026-12-16: **Renamed to `ragnamok` (D69) + QA minor findings fixed.**
   Cargo package/clap name `idx-rag` → `ragnamok`, display titles
   (README, AGENTS.md, docs/00, docs/09) and temp prefixes updated;

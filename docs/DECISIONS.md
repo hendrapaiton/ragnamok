@@ -340,6 +340,12 @@ numbers are kept so cross-references in other documents stay valid.
   `issuer_pool_filters_other_issuers_with_fallback`,
   `router_routes_english_concept_phrases`.
 
+- **D70 Licensed under MIT** — by user decision (2026-12-16): a root
+  `LICENSE` file (MIT, copyright Hendra Dwi Saputra) plus
+  `license = "MIT"` in `Cargo.toml` so crates.io-style tooling reads
+  the same terms. Alternative: no license file (rejected: default
+  all-rights-reserved blocks reuse/forking).
+
 ## Open limitations (F-series)
 
 Codes F1/F3/F4/F5 are used in `docs/04`, `docs/05`, and `docs/09` for
