@@ -210,7 +210,7 @@ mod tests {
     use super::*;
 
     fn temp_store(tag: &str) -> (std::path::PathBuf, VectorStore) {
-        let dir = std::env::temp_dir().join(format!("idx-rag-store-{tag}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("ragnamok-store-{tag}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("vectors.db");
         let _ = std::fs::remove_file(&path);

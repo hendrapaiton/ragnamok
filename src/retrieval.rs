@@ -185,6 +185,26 @@ pub fn chunk_matches_issuer(chunk: &Chunk, issuer: &[String]) -> bool {
     issuer_core_tokens(&chunk.title) == issuer
 }
 
+/// The chunks belonging to `core`'s issuer; falls back to all chunks when
+/// no issuer is given or nothing matches (never an empty pool). Used to
+/// keep citations on-issuer (QA fix: Q5 listed BBCA sources).
+pub fn issuer_pool<'a>(chunks: &'a [Chunk], core: Option<&[String]>) -> Vec<&'a Chunk> {
+    match core {
+        Some(core) => {
+            let matched: Vec<&Chunk> = chunks
+                .iter()
+                .filter(|c| chunk_matches_issuer(c, core))
+                .collect();
+            if matched.is_empty() {
+                chunks.iter().collect()
+            } else {
+                matched
+            }
+        }
+        None => chunks.iter().collect(),
+    }
+}
+
 /// Second-stage lexical ranking (D42): the BM25 top-100 candidate stage.
 /// Two measured rerank variants (coverage-based v1, issuer/phrase-boost
 /// v2) both *degraded* golden recall@3 on this corpus (0.375 → 0.125):
@@ -337,6 +357,30 @@ mod tests {
             .expect("telkom alias detected");
         assert!(chunk_matches_issuer(&chunks[1], &detected));
         assert!(detect_issuer("berita hari ini apa?", &chunks).is_none());
+    }
+
+    #[test]
+    fn issuer_pool_filters_other_issuers_with_fallback() {
+        // Regression (QA): Q5 citations listed BBCA chunks although the
+        // question named Telekomunikasi Indonesia.
+        let chunks = vec![
+            titled("bbca.pdf", "PT Bank Central Asia Tbk", "laporan"),
+            titled("tlkm.pdf", "PT Telkom Indonesia (Persero) Tbk", "laporan"),
+            titled(
+                "tlkm2.pdf",
+                "PT Telkom Indonesia (Persero) Tbk",
+                "laporan lain",
+            ),
+        ];
+        let telkom = detect_issuer("laporan posisi keuangan Telekomunikasi Indonesia", &chunks)
+            .expect("telkom detected");
+        let pool = issuer_pool(&chunks, Some(&telkom));
+        assert_eq!(pool.len(), 2);
+        assert!(pool.iter().all(|c| c.file.starts_with("tlkm")));
+        // No issuer / no match: fall back to everything, never empty-handed.
+        assert_eq!(issuer_pool(&chunks, None).len(), 3);
+        let unknown = vec!["bankgaransi".to_string()];
+        assert_eq!(issuer_pool(&chunks, Some(&unknown)).len(), 3);
     }
 
     #[test]

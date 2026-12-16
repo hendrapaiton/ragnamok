@@ -1,4 +1,4 @@
-# 09. Study notes: the whole IDX-RAG journey
+# 09. Study notes: the whole Ragnamok journey
 
 A summary document for re-reading — **not a source of truth**. Details
 and canonical versions of everything live in the source documents

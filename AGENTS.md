@@ -1,8 +1,8 @@
-# IDX-RAG: agent instructions
+# Ragnamok: agent instructions
 
 ## Mission
 Build a small, focused RAG command-line tool in Rust on top of the **Rig**
-framework: `idx-rag`. It answers questions about any directory of
+framework: `ragnamok`. It answers questions about any directory of
 text-bearing PDFs (default corpus since D32: a sample of Indonesian IDX
 financial statements in `data/IDX_Financial_Statements/`; selectable via
 `--dir`), always citing its source (document, page).
@@ -113,4 +113,4 @@ passages (D42). Chat model `z-ai/glm-5.3-flash` (D49), abstain threshold
 - `docs/08-fase5-audit.md`  phase 5 stretch audit: local embedder, fine-tuning gate, deploy (historical archive on the pre-D32 corpus; D29 justification only)
 - `docs/09-study-notes.md`  study notes (linking summary, not a source of truth): run cheat sheet, pointers to canonical docs, Rust lessons
 - `docs/10-xbrl-spike.md`  XBRL spike evidence (D36) behind the phase 9 numeric path (D37)
-- `docs/DECISIONS.md`  decision log D1–D68 (what, why, alternative)
+- `docs/DECISIONS.md`  decision log D1–D69 (what, why, alternative)

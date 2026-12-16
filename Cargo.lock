@@ -3022,25 +3022,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "idx-rag"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "criterion",
- "euclid",
- "pdf-extract",
- "quick-xml",
- "rig",
- "rusqlite",
- "serde",
- "serde_json",
- "sqlite-vec",
- "tokio",
- "zip",
-]
-
-[[package]]
 name = "image"
 version = "0.25.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5260,6 +5241,25 @@ name = "radium"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc33ff2d4973d518d823d61aa239014831e521c75da58e3df4840d3f47749d09"
+
+[[package]]
+name = "ragnamok"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "criterion",
+ "euclid",
+ "pdf-extract",
+ "quick-xml",
+ "rig",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sqlite-vec",
+ "tokio",
+ "zip",
+]
 
 [[package]]
 name = "rancor"

@@ -321,6 +321,25 @@ numbers are kept so cross-references in other documents stay valid.
   deliberate hash change + a fresh `opencode plugin check`.
   Alternative: leave it floating (rejected: not reproducible across machines).
 
+- **D69 Project renamed to `ragnamok`** — by user decision (2026-12-16,
+  after the QA session): Cargo package + clap command name, display
+  titles (README, AGENTS.md, docs/00, docs/09), and internal temp-file
+  prefixes now say `ragnamok`; D39's `idx-rag` name is superseded.
+  Historical mentions (D39 entry, dated session logs, the backup-archive
+  path) stay verbatim. Alternative: keep `idx-rag` because the default
+  corpus is IDX statements (rejected: the tool is corpus-generic since
+  D32, and the checkout directory is already `ragnamok`). Same session,
+  the three minor QA findings were fixed: blank questions are rejected
+  locally before any provider call (`validate_question`); citations are
+  restricted to the questioned issuer's chunks (`issuer_pool`, falling
+  back to all context); the XBRL router also matches English concept
+  phrases (`non-current assets`, `current assets`, `total assets`,
+  `net profit/income`, `interest income`) plus `aset total`/`total
+  aktiva`, specific-first. Regression tests:
+  `blank_question_rejected_locally`,
+  `issuer_pool_filters_other_issuers_with_fallback`,
+  `router_routes_english_concept_phrases`.
+
 ## Open limitations (F-series)
 
 Codes F1/F3/F4/F5 are used in `docs/04`, `docs/05`, and `docs/09` for

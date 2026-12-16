@@ -65,6 +65,20 @@ Per-phase criteria: `docs/04-roadmap.md`. Working rules: `AGENTS.md`.
 - [x] `scripts/verify.sh` green, then stop and ask the user
 
 ## Session log
+- 2026-12-16: **Renamed to `ragnamok` (D69) + QA minor findings fixed.**
+  Cargo package/clap name `idx-rag` → `ragnamok`, display titles
+  (README, AGENTS.md, docs/00, docs/09) and temp prefixes updated;
+  historical D39/session-log mentions kept verbatim. Fixes, each with
+  a red-first regression test: blank questions rejected locally
+  (`validate_question`, no provider 400); citations restricted to the
+  questioned issuer (`retrieval::issuer_pool` with all-context
+  fallback — live Q5 `Sumber:` now TLKM-only, BBCA gone); XBRL router
+  matches English concept phrases + `aset total`/`total aktiva`
+  (specific-first) — live H15 now answered deterministically from
+  XBRL (`236.067.000.000.000 IDR`) instead of the slow LLM path.
+  Binary verified: `Usage: ragnamok`, Q1 regression exact,
+  `verify.sh` ALL GREEN. Stopping here per user instruction order
+  (rename first, then the minor fixes).
 - 2026-12-16: **QA session for `ask` (user request, no code changes).**
   Live matrix against the built index: XBRL golden Q1/Q2/Q3/Q4/Q6/Q8/Q9
   all exact (7/7, deterministic — Q1 repeated byte-identical); Q7

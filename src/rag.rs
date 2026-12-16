@@ -282,6 +282,13 @@ pub async fn embed_texts(config: &Config, texts: &[String]) -> Result<Vec<Vec<f6
     Ok(out)
 }
 
+/// Reject blank questions locally, before any provider call (QA fix: ""
+/// previously failed as a provider 400 deep inside `embed_query`).
+pub fn validate_question(question: &str) -> Result<()> {
+    anyhow::ensure!(!question.trim().is_empty(), "question must not be blank");
+    Ok(())
+}
+
 /// Embed one query text.
 pub async fn embed_query(config: &Config, query: &str) -> Result<Vec<f64>> {
     let model = config
@@ -998,16 +1005,32 @@ pub fn parse_period_query(question: &str) -> Option<PeriodQuery> {
 }
 
 /// Map a question phrase to (XBRL concept, Indonesian label). Order matters:
-/// specific "aset tidak lancar" before "aset lancar" before "total aset".
+/// specific "aset tidak lancar" before "aset lancar" before "total aset"
+/// (and likewise "non-current assets" before "current assets", since the
+/// former contains the latter as a substring). English aliases (QA fix:
+/// holdout H15/H8 wording) map to the same concepts; labels stay Indonesian.
 pub fn detect_concept(question: &str) -> Option<(&'static str, &'static str)> {
     let q = question.to_lowercase();
-    const MAP: [(&str, &str, &str); 6] = [
+    const MAP: [(&str, &str, &str); 15] = [
         ("aset tidak lancar", "NonCurrentAssets", "Aset tidak lancar"),
+        (
+            "non-current assets",
+            "NonCurrentAssets",
+            "Aset tidak lancar",
+        ),
+        ("noncurrent assets", "NonCurrentAssets", "Aset tidak lancar"),
         ("aset lancar", "CurrentAssets", "Aset lancar"),
+        ("current assets", "CurrentAssets", "Aset lancar"),
         ("laba bersih", "ProfitLoss", "Laba bersih"),
+        ("net profit", "ProfitLoss", "Laba bersih"),
+        ("net income", "ProfitLoss", "Laba bersih"),
         ("pendapatan bunga", "InterestIncome", "Pendapatan bunga"),
+        ("interest income", "InterestIncome", "Pendapatan bunga"),
         ("total aset", "Assets", "Total aset"),
         ("jumlah aset", "Assets", "Total aset"),
+        ("aset total", "Assets", "Total aset"),
+        ("total aktiva", "Assets", "Total aset"),
+        ("total assets", "Assets", "Total aset"),
     ];
     MAP.iter()
         .find(|(phrase, _, _)| q.contains(phrase))
@@ -1169,7 +1192,7 @@ mod tests {
 
     #[test]
     fn legacy_cache_validation() {
-        let dir = std::env::temp_dir().join(format!("idx-rag-cache-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("ragnamok-cache-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("vectors.json");
         let mut vectors = HashMap::new();
@@ -1262,6 +1285,14 @@ mod tests {
     }
 
     #[test]
+    fn blank_question_rejected_locally() {
+        // Regression (QA): "" reached the provider and failed with its 400.
+        assert!(validate_question("").is_err());
+        assert!(validate_question("   ").is_err());
+        assert!(validate_question("Berapa total aset?").is_ok());
+    }
+
+    #[test]
     fn model_abstention_detection() {
         assert!(is_model_abstention("Maaf, tidak ada di dokumen."));
         assert!(!is_model_abstention("Total aset adalah 1.533.763.445."));
@@ -1307,7 +1338,7 @@ mod tests {
 
     #[test]
     fn manifest_sync_lifecycle() {
-        let root = std::env::temp_dir().join(format!("idx-rag-sync-test-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ragnamok-sync-test-{}", std::process::id()));
         let corpus = root.join("corpus");
         std::fs::create_dir_all(&corpus).expect("corpus dir");
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/IDX_Financial_Statements");
@@ -1356,7 +1387,7 @@ mod tests {
     async fn ensure_vectors_prunes_stale_ids_offline() {
         // D41: seed the SQLite store with one stale id; ensure_vectors must
         // prune it without any provider call (nothing missing).
-        let dir = std::env::temp_dir().join(format!("idx-rag-prune-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("ragnamok-prune-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("vectors.db");
         let config = Config {
@@ -1392,7 +1423,7 @@ mod tests {
     async fn ensure_vectors_resets_stale_prefix_store() {
         // Regression (caught by live smoke): a stale-prefix store whose
         // chunk ids still match must be reset, not silently reused.
-        let dir = std::env::temp_dir().join(format!("idx-rag-stale-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("ragnamok-stale-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("vectors.db");
         let config = Config {
@@ -1528,6 +1559,41 @@ mod tests {
     }
 
     #[test]
+    fn router_routes_english_concept_phrases() {
+        // Regression (QA): holdout H15 ("Non-current assets Telkom …")
+        // fell through to the slow LLM path instead of the XBRL router.
+        let doc = xbrl_doc(
+            "PT Telkom Indonesia (Persero) Tbk",
+            vec![fact(
+                "NonCurrentAssets",
+                "236067000000000",
+                None,
+                "2025-03-31",
+                false,
+            )],
+        );
+        let ans = route_xbrl(
+            "Non-current assets Telkom Indonesia per 31 Maret 2025 berapa?",
+            std::slice::from_ref(&doc),
+        )
+        .expect("english phrase routed");
+        assert!(ans.contains("236.067.000.000.000"), "{ans}");
+        assert_eq!(
+            detect_concept("Current assets GoTo per 31 Maret 2025?").map(|c| c.0),
+            Some("CurrentAssets")
+        );
+        assert_eq!(
+            detect_concept("Total assets GoTo per 31 Maret 2025?").map(|c| c.0),
+            Some("Assets")
+        );
+        // Specific-first: "non-current" must not collapse to CurrentAssets.
+        assert_eq!(
+            detect_concept("noncurrent assets Telkom?").map(|c| c.0),
+            Some("NonCurrentAssets")
+        );
+    }
+
+    #[test]
     fn period_parsing_rules() {
         assert_eq!(
             parse_period_query("per 31 Maret 2025?"),
@@ -1557,7 +1623,7 @@ mod tests {
 
     #[test]
     fn xbrl_cache_sync_lifecycle() {
-        let root = std::env::temp_dir().join(format!("idx-rag-xbrl-test-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ragnamok-xbrl-test-{}", std::process::id()));
         let corpus = root.join("corpus");
         std::fs::create_dir_all(&corpus).expect("corpus dir");
         let src = Path::new(env!("CARGO_MANIFEST_DIR"))

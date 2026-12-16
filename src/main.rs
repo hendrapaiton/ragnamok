@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(
-    name = "idx-rag",
+    name = "ragnamok",
     about = "RAG CLI over a directory of text-bearing PDFs"
 )]
 struct Cli {
@@ -207,6 +207,11 @@ async fn main() -> anyhow::Result<()> {
             eval,
             bm25_only,
         } => {
+            // Blank questions fail locally, before any provider call;
+            // --eval ignores its positional and always uses the golden set.
+            if !*eval {
+                rag::validate_question(question)?;
+            }
             if *eval {
                 // D50: local Instant timings per section, kept separate
                 // from the quality metrics below.
@@ -461,11 +466,12 @@ async fn main() -> anyhow::Result<()> {
                 let by_id: std::collections::HashMap<&str, &ingest::Chunk> =
                     chunks.iter().map(|c| (c.chunk_id.as_str(), c)).collect();
                 let mut dense_hits = store.search(&qv, chunks.len())?;
-                if let Some(core) = retrieval::detect_issuer(question, &chunks) {
+                let issuer_core = retrieval::detect_issuer(question, &chunks);
+                if let Some(core) = &issuer_core {
                     dense_hits.retain(|(id, _)| {
                         by_id
                             .get(id.as_str())
-                            .is_some_and(|c| retrieval::chunk_matches_issuer(c, &core))
+                            .is_some_and(|c| retrieval::chunk_matches_issuer(c, core))
                     });
                 }
                 let best_dense = dense_hits.first().map(|h| h.1).unwrap_or(0.0);
@@ -484,7 +490,15 @@ async fn main() -> anyhow::Result<()> {
                 let answer = rag::answer_with_context(&config, &prompt).await?;
                 println!("{}", answer.trim());
                 if !rag::is_model_abstention(&answer) {
-                    let citations = rag::select_citations(&answer, &context);
+                    // Citations stay on the questioned issuer (QA fix:
+                    // off-issuer chunks in the context no longer leak
+                    // into `Sumber:` via the all-context fallback).
+                    let pool: Vec<ingest::Chunk> =
+                        retrieval::issuer_pool(&context, issuer_core.as_deref())
+                            .into_iter()
+                            .cloned()
+                            .collect();
+                    let citations = rag::select_citations(&answer, &pool);
                     if !citations.is_empty() {
                         println!("\nSumber:");
                         for c in citations {

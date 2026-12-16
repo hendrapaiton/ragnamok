@@ -158,7 +158,7 @@ pub fn ocr_pdf(path: &Path) -> Result<Vec<PageText>> {
         "eng"
     };
     let stem = format!(
-        "idx-rag-ocr-{}-{}",
+        "ragnamok-ocr-{}-{}",
         std::process::id(),
         hash_hex(path.to_string_lossy().as_bytes())
     );

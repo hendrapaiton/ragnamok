@@ -5,7 +5,7 @@
 > position in this checkout is determined by `PROGRESS.md`.
 
 ## Goal
-A small Rust + Rig CLI named `idx-rag` answering questions about a
+A small Rust + Rig CLI named `ragnamok` answering questions about a
 collection of text-layer PDFs. Default corpus since D32: a sample of IDX
 financial statements in `data/IDX_Financial_Statements/`; other corpora
 are selected via `--dir`. Every answer always cites its source
