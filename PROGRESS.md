@@ -65,6 +65,21 @@ Per-phase criteria: `docs/04-roadmap.md`. Working rules: `AGENTS.md`.
 - [x] `scripts/verify.sh` green, then stop and ask the user
 
 ## Session log
+- 2026-12-16: **QA session for `ask` (user request, no code changes).**
+  Live matrix against the built index: XBRL golden Q1/Q2/Q3/Q4/Q6/Q8/Q9
+  all exact (7/7, deterministic — Q1 repeated byte-identical); Q7
+  negative abstains (`Tidak ada di dokumen.`); Q5 RAG answer names the
+  correct file/page (its `Sumber:` list also includes two off-issuer
+  BBCA chunks — citation-precision noise, answer itself correct);
+  holdout paraphrase H1 routes to XBRL, H15 (English phrasing) is not
+  XBRL-routed and answers correctly via the LLM path only after >60 s.
+  Edge cases: missing question → clap exit 2; nonexistent/empty
+  `--dir` → fail-closed exit 1; empty question reaches the provider
+  and fails with its 400 (no local blank check — minor defect).
+  `--retrieve-only` Q5 top hit 0.7777 TLKM hal. 4 as expected.
+  `--eval --bm25-only` reproduced BM25 0.375/0.292 and the documented
+  holdout gate FAIL 0.294. `verify.sh` ALL GREEN (48 passed, 3 ignored
+  live tests). Limitations F1/F4/F5 unchanged.
 - 2026-12-16: **All documentation translated to English (user
   instruction).** README, AGENTS.md, PROGRESS.md, docs/00–10,
   docs/DECISIONS.md (D1–D68), and the five local skills rewritten in
