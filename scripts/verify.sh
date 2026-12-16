@@ -58,7 +58,7 @@ echo "== canonical numbers =="
 # or D-number are exempt (precedence rule in DECISIONS.md), so a full
 # cross-document audit remains the reviewer's job; this check guards the
 # canonical source itself against silent drift.
-for value in "0,750" "0,824" "0,37" "7/7" "9.853"; do
+for value in "0.750" "0.824" "0.37" "7/7" "9,853"; do
     if ! grep -Fq "$value" docs/DECISIONS.md; then
         echo "verify: canonical value '$value' missing from docs/DECISIONS.md" >&2
         exit 1

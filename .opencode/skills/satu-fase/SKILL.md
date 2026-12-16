@@ -1,20 +1,20 @@
 ---
 name: satu-fase
-description: Kerja satu fase roadmap per sesi. Pakai untuk setiap tugas implementasi di repo ini — mulai dari membaca PROGRESS/roadmap, kerjakan satu item, jalankan gerbang verify, lalu berhenti dan minta OK user sebelum lanjut fase.
+description: Work one roadmap phase per session. Use for every implementation task in this repo — start by reading PROGRESS/roadmap, do one item, run the verify gate, then stop and ask the user before the next phase.
 ---
 
-# Satu fase per sesi
+# One phase per session
 
-SOP operasional tunggal untuk pekerjaan implementasi di repo ini. Aturan
-normatifnya kanonis di Hard Rules `AGENTS.md` — SOP ini tidak mengulang
-isinya, hanya urutan penerapannya per sesi:
+The single operational SOP for implementation work in this repo. The
+normative rules live in Hard Rules in `AGENTS.md` — this skill does not
+repeat them, only their per-session order of application:
 
-1. Baca `PROGRESS.md` dan `docs/04-roadmap.md` (Hard Rule 1); tentukan
-   fase berjalan dan item belum selesai berikutnya — kerjakan hanya itu.
-2. Kerjakan item sekecil yang menyelesaikan tugas (Hard Rule 3). Bila
-   menyentuh Rig, verifikasi API dulu (Hard Rule 2); bila menambah
-   dependensi, catat entri keputusannya (Hard Rule 3).
-3. Tutup sesi sesuai aturan yang sudah ada: gerbang verify (Hard Rule 4),
-   penjelasan dalam Bahasa Indonesia (Hard Rule 7), dan pembaruan
+1. Read `PROGRESS.md` and `docs/04-roadmap.md` (Hard Rule 1); determine
+   the running phase and the next unfinished item — do only that.
+2. Do the smallest item that completes the task (Hard Rule 3). If it
+   touches Rig, verify the API first (Hard Rule 2); if it adds a
+   dependency, record its decision entry (Hard Rule 3).
+3. Close the session per the existing rules: verify gate (Hard Rule 4),
+   explanation in Indonesian (Hard Rule 7), and updates to
    `PROGRESS.md` / `docs/DECISIONS.md` (Hard Rule 9).
-4. Berhenti. Fase berikutnya butuh OK eksplisit user (Hard Rule 1).
+4. Stop. The next phase needs the user's explicit OK (Hard Rule 1).

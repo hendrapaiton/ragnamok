@@ -1,42 +1,45 @@
-# 02. Korpus (IDX Financial Statements — sampel)
+# 02. Corpus (IDX Financial Statements — sample)
 
-Korpus default sejak D32 (2026-12-09) adalah sampel dataset publik
-**Azzindani/IDX_Financial_Statements** (CC BY 4.0) di
+The default corpus since D32 (2026-12-09) is a sample of the public
+dataset **Azzindani/IDX_Financial_Statements** (CC BY 4.0) in
 `data/IDX_Financial_Statements/`:
 
-- 8 PDF laporan keuangan triwulan I 2025 dari emiten BBCA, GOTO, dan TLKM,
-  ditambah 3 file `*_Instance.zip` XBRL emiten yang sama (Fase 9/D37),
-  dipilih per-file dari `Financial_Statement_2025_Q2.zip` milik dataset
-  (total dataset 128 GB; host hanya punya ±5 GB bebas sehingga hanya sampel
-  ini yang diunduh — lihat `docs/10-xbrl-spike.md` untuk caranya).
-- Satu surat pengantar GOTO tanpa text layer dibuang dari sampel; dataset
-  penuh tersedia di
+- 8 quarterly-I-2025 financial-statement PDFs from issuers BBCA, GOTO and
+  TLKM, plus 3 XBRL `*_Instance.zip` files of the same issuers (Phase 9/D37),
+  selected per file from the dataset's `Financial_Statement_2025_Q2.zip`
+  (the full dataset is 128 GB; the host had only ±5 GB free, so only this
+  sample was downloaded — see `docs/10-xbrl-spike.md` for how).
+- One GOTO cover letter without a text layer was discarded from the
+  sample; the full dataset is available at
   https://huggingface-proxy.pages.dev/datasets/Azzindani/IDX_Financial_Statements
-- Total terindeks: ±9.853 chunk generik (terukur saat ingest sesi audit).
+- Total indexed: ±9,853 generic chunks (measured during an audit-session
+  ingest).
 
-## Struktur tiap dokumen
-- Laporan posisi keuangan, laba rugi, arus kas, dan catatan atas laporan —
-  **bilingual** Indonesia/Inggris berdampingan dalam satu halaman.
-- Tabel angka multi-kolom (akun, catatan, periode berjalan, periode
-  sebelumnya, padanan Inggris) — nilai dalam jutaan/miliaran rupiah.
-- 60–230 halaman per dokumen.
+## Structure of each document
+- Financial-position reports, profit/loss, cash flows, and notes —
+  **bilingual** Indonesian/English side by side on each page.
+- Multi-column number tables (account, note, current period, prior
+  period, English equivalent) — values in millions/billions of rupiah.
+- 60–230 pages per document.
 
-## Jebakan terukur
-1. **Dua kolom bilingual:** ekstraksi polos mencampur kolom; ekstraksi
-   kolom generik (D31) membantu, tetapi heading dengan letter-tracking
-   tiba sebagai fragmen satu huruf per huruf — digabung kembali saat render
-   (`column_grouped_text`).
-2. **Pertanyaan numerik sulit di-retrieval PDF:** token tanggal/angka
-   mendominasi BM25 dan nama perusahaan absen dari prefix judul — BM25
-   mentah recall@3 0,375 pada golden IDX. Karena itu pertanyaan numerik
-   terpetakan dijawab dari XBRL (D37), bukan dari retrieval PDF.
-3. **Sebagian file dataset adalah surat pengantar/checklist kecil** — sampah
-   ringan yang ikut ter-chunk; kurasi korpus manual tetap berguna.
-4. Angka ribuan Indonesia (titik) vs Inggris (koma) muncul berdampingan;
-   pencocokan needle golden menormalkan spasi saja.
+## Measured pitfalls
+1. **Two bilingual columns:** plain extraction mixes the columns; generic
+   column extraction (D31) helps, but letter-tracked headings arrive as
+   one-letter fragments — rejoined during rendering
+   (`join_spaced_letters`).
+2. **Numeric questions are hard to retrieve from PDFs:** date/number
+   tokens dominate BM25 and the company name is absent from title
+   prefixes — raw BM25 recall@3 0.375 on the IDX golden set. That is why
+   mapped numeric questions are answered from XBRL (D37), not PDF
+   retrieval.
+3. **Some dataset files are small cover letters/checklists** — light
+   junk that also gets chunked; manual corpus curation still helps.
+4. Indonesian thousand separators (`.`) and English ones (`,`) appear
+   side by side; golden needle matching normalizes whitespace only.
 
-## Riwayat korpus (arsip)
-Korpus awal proyek (15 dokumen, dihapus permanen atas perintah user pada
-D32) digantikan chunker generik D31 lalu dataset IDX D32. Fakta ekstraksi
-era itu tercatat historis di `DECISIONS.md` (D1–D31) dan `docs/09-study-notes.md`.
-Direktori di bawah `data/` bersifat read-only bagi agen.
+## Corpus history (archive)
+The project's original corpus (15 documents, permanently deleted on the
+user's instruction in D32) was replaced by the D31 generic chunker and
+then the IDX dataset (D32). Extraction facts from that era are recorded
+historically in `docs/DECISIONS.md` (D1–D31) and `docs/09-study-notes.md`.
+Directories under `data/` are read-only for agents.

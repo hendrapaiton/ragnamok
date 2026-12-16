@@ -32,4 +32,5 @@ Check, in this order:
 6. Learner value: is there a Rust concept in this diff worth explaining?
 
 Report findings by severity (blocker, should-fix, nit) with file and line.
-Write in Indonesian; keep code in English. If everything passes, say so briefly.
+Write in English (documentation language); keep code in English. If
+everything passes, say so briefly.

@@ -1,64 +1,66 @@
-# 03. Bekerja dengan Rig dengan aman
+# 03. Working with Rig safely
 
-> Status rujukan: isi dokumen ini menggambarkan keadaan akhir proyek
-> (perilaku sistem sampai D52; keputusan sampai D59) — posisi kini di
-> checkout ini ditentukan `PROGRESS.md`.
+Rig is a Rust library for LLM applications. Main repo:
+`0xPlaygrounds/rig`. Documentation: docs.rig.rs.
 
-Rig adalah library Rust untuk aplikasi LLM. Repo utama:
-`0xPlaygrounds/rig`. Dokumentasi: docs.rig.rs.
+## Warnings
+Rig's API changes fast between versions (module paths, builders, client
+patterns). Articles, blogs, and model memory go stale quickly — never
+write Rig API from memory.
 
-## Peringatan
-API Rig berubah cepat antar versi (path modul, builder, pola client).
-Artikel, blog, dan ingatan model bisa usang — jangan menulis API dari ingatan.
+## Mandatory procedure
+1. Pick one stable version, **pin it exactly** in `Cargo.toml`
+   (`rig = "=0.47.2"`, D7), and record it in `DECISIONS.md`.
+2. `cargo fetch`, then read the real source in
+   `~/.cargo/registry/src/*/rig-core-0.47.2/` (and neighboring crates:
+   `rig`, `rig-agent`, etc.) — especially its doc-tests (compiled and
+   tested, the safest source).
+   Note: the `examples/` folder is **not** shipped in the crates.io
+   package (the `include` field is only `/src/**`, verified for 0.47.2).
+   For end-to-end examples, clone the Rig repo and check out the
+   matching release.
+3. Copy **patterns** from doc-tests/`examples/` of the same version.
+4. If no example exists for your need, record the finding and ask the
+   user before guessing. The `rig-scout` subagent exists for this work.
 
-## Prosedur wajib
-1. Pilih satu versi stabil, **kunci eksak** di `Cargo.toml`
-   (`rig = "=0.47.2"`, D7), dan catat di `DECISIONS.md`.
-2. `cargo fetch`, lalu baca sumber nyata di
-   `~/.cargo/registry/src/*/rig-core-0.47.2/` (dan crate tetangganya:
-   `rig`, `rig-agent`, dst.) — terutama doc-test-nya (terkompilasi dan teruji,
-   sumber paling aman).
-   Catatan: folder `examples/` **tidak ikut** paket crates.io (field
-   `include` hanya `/src/**`, terverifikasi 0.47.2). Untuk contoh alur
-   lengkap, clone repo Rig dan checkout rilis yang cocok dengan versi terpin.
-3. Salin **pola** dari doc-test/`examples/` versi yang sama.
-4. Jika contoh tidak ada untuk kebutuhanmu, catat temuannya dan tanyakan ke
-   user sebelum menebak. Subagen `rig-scout` khusus untuk pekerjaan ini.
+## Rig concepts this project uses (verify on the pinned version)
+- Embedding models are created from a provider client; `EmbeddingsBuilder`
+  computes embeddings for document sets.
+- `Agent` + `.chat()` (not `.completion()`): answers from code-supplied
+  context (D10/D42). `dynamic_context` is not used in the production path.
+- Vector store: since D41 production uses its own SQLite + sqlite-vec
+  store (`src/store.rs`) behind the same interface; `InMemoryVectorStore`
+  is historical (Phases 3–4).
+- Documents being embedded satisfy the `Embed` contract on the pinned version.
 
-## Konsep Rig yang dipakai proyek ini (verifikasi pada versi terpin)
-- Model embedding dibuat dari client provider; `EmbeddingsBuilder`
-  menghitung embedding untuk kumpulan dokumen.
-- `Agent` + `.chat()` (bukan `.completion()`): jawaban dari konteks yang
-  diberikan kode (D10/D42). `dynamic_context` tidak dipakai jalur produksi.
-- Vector store: sejak D41 produksi memakai store SQLite + sqlite-vec sendiri
-  (`src/store.rs`) di belakang antarmuka yang sama; `InMemoryVectorStore`
-  hanya historis Fase 3–4.
-- Dokumen yang di-embed memenuhi kontrak `Embed` pada versi terpin.
-
-## Struktur crate pada 0.47.2 (terverifikasi)
-Facade `rig` me-re-export `rig_core`; ada pula `rig-agent`, `rig-candle`,
-`rig-fastembed`. Fitur default `rig` berat (`agent, derive, reqwest, rustls,
-cli` — `cli` membangun binary coding-agent `rig`), jadi proyek memakai
-**`default-features = false`** + fitur seperlunya (D15).
+## Crate structure at 0.47.2 (verified)
+The `rig` facade re-exports `rig_core`; there are also `rig-agent`,
+`rig-candle`, `rig-fastembed`. The `rig` default features are heavy
+(`agent, derive, reqwest, rustls, cli` — `cli` builds the `rig`
+coding-agent binary), so the project uses
+**`default-features = false`** + only the needed features (D15).
 
 ## Provider
-- NVIDIA API (OpenAI-compatible) lewat provider OpenAI Rig: client dari
-  `OpenAIConfig` dengan base URL `https://integrate.api.nvidia.com/v1`, key
-  dari env `NVIDIA_API_KEY`. Untuk endpoint compatible gunakan `.chat(model)`,
-  bukan `.completion(model)` (route default `/responses` tidak didukung).
-- Embedding: `nvidia/nemotron-3.5-embed-1b`, dimensi 2048 (D9). Model ini
-  asymmetric dan mewajibkan `input_type` (`passage`/`query`) yang tidak
-  dikirim dialek OpenAI Rig — diselesaikan dengan transport wrapper
-  `InputTypeTransport` di `rag.rs`; draft issue upstream disiapkan
-  terpisah dari repo ini (tidak disimpan sebagai berkas di repo).
-- Chat: `z-ai/glm-5.3-flash` (D49; model sebelumnya berstatus DEGRADED di
-  provider). Nama model bisa dioverride lewat env `NVIDIA_CHAT_MODEL`.
-- Anggaran: batas keras provider 40 RPM, operasional **30 RPM** lewat satu
-  rate limiter 2 detik; embedding korpus per irisan 32 teks/request (D24).
-- Alternatif lokal yang tetap didukung Rig: Ollama — dipakai lagi bila
-  kebijakan data berubah (D3).
+- NVIDIA API (OpenAI-compatible) through Rig's OpenAI provider: client
+  from `OpenAIConfig` with base URL `https://integrate.api.nvidia.com/v1`,
+  key from the `NVIDIA_API_KEY` environment variable. For compatible
+  endpoints use `.chat(model)`, not `.completion(model)` (the default
+  `/responses` route is unsupported).
+- Embedding: `nvidia/nemotron-3.5-embed-1b`, 2048 dimensions (D9). The
+  model is asymmetric and requires `input_type` (`passage`/`query`),
+  which Rig's OpenAI dialect does not send — solved with the local
+  `InjectInputType` middleware transport in `rag.rs`; an upstream issue
+  draft was prepared separately (the file is not kept in this repo).
+- Chat: `z-ai/glm-5.3-flash` (D49; the previous model is DEGRADED). The
+  model name can be overridden via `NVIDIA_CHAT_MODEL`.
+- Budget: provider hard limit 40 RPM, operational **30 RPM** through a
+  single 2-second rate limiter; corpus embedding in slices of 32
+  texts/request (D24).
+- Local alternative still supported by Rig: Ollama — used again if the
+  data policy changes (D3).
 
-## Kebiasaan baik
-- Cetak jumlah chunk, dimensi vektor, dan skor kemiripan saat debugging.
-- Jangan memanggil API berbayar dari tes otomatis. Tes yang butuh model
-  ditandai `#[ignore]` dan dijalankan manual secara proporsional.
+## Good habits
+- Print chunk counts, vector dimensions, and similarity scores when
+  debugging.
+- Never call paid APIs from automated tests. Model-needing tests are
+  marked `#[ignore]` and run manually, in proportion.

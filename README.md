@@ -1,109 +1,115 @@
 # IDX-RAG
 
-CLI RAG kecil berbasis Rust + Rig (`rig =0.47.2` terpin) untuk menjawab
-pertanyaan tentang koleksi PDF ber-text-layer — bawaan: sampel laporan
-keuangan IDX di `data/IDX_Financial_Statements/` (8 PDF + 3 instance XBRL;
-korpus lain lewat `--dir`). Setiap jawaban menyebut sumbernya (dokumen,
-halaman); pertanyaan numerik terpetakan dijawab **deterministik dari
-instance XBRL tanpa LLM**.
+A small Rust + Rig (`rig =0.47.2` pinned) CLI RAG for answering questions
+about a collection of text-bearing PDFs — default corpus: a sample of IDX
+financial statements in `data/IDX_Financial_Statements/` (8 PDFs + 3 XBRL
+instances; other corpora via `--dir`). Every answer cites its source
+(document, page); mapped numeric questions are answered **deterministically
+from XBRL instances without an LLM**.
 
-Proyek ini sekaligus wahana belajar menjadi kontributor Rig: dikerjakan
-satu fase per sesi, API Rig selalu diverifikasi dari source versi terpin
-(`rig-scout`), dan gerbang `scripts/verify.sh` harus hijau sebelum fase
-dinyatakan selesai. **Roadmap resmi (Fase 0–9 + pasca-Fase 9 D38–D52)
-sudah tuntas** di checkout ini — status dan batasan terbukanya tercatat
-di `PROGRESS.md` dan `docs/DECISIONS.md` (D1–D68).
+This project is also a vehicle for learning to become a Rig contributor:
+one phase per session, Rig APIs always verified against the pinned source
+(`rig-scout`), and the `scripts/verify.sh` gate must be green before a
+phase counts as done. **The official roadmap (Phases 0–9 + post-Phase-9
+D38–D52) is complete** in this checkout — status and open limitations are
+recorded in `PROGRESS.md` and `docs/DECISIONS.md` (D1–D68).
 
-## Cara menjawab (tiga lapis)
+## How it answers (three layers)
 
-1. **XBRL deterministik** — pertanyaan numerik terpetakan (total aset,
-   aset lancar/tidak lancar, laba bersih, pendapatan bunga) dijawab kode
-   dari instance XBRL korpus: unik per perusahaan × konsep × periode,
-   sitasi instance+konsep+periode. Di luar pola → lanjut lapis 2.
-2. **Gerbang abstain** — skor dense terbaik *pasca-filter emiten* di bawah
-   ambang terkalibrasi (0,3921) ⇒ “Tidak ada di dokumen.”, tanpa memanggil LLM.
-3. **Jawaban LLM dari konteks** — konteks dua tahap (4 chunk leksikal
-   ter-rerank + 2 dense, maks. 6), sitasi dicetak **kode** dari metadata
-   chunk terpakai (dipersempit ke chunk pemuat figur yang dikutip).
+1. **Deterministic XBRL** — mapped numeric questions (total assets,
+   current/non-current assets, net income, interest income) are answered
+   by code from the corpus XBRL instances: unique per
+   company × concept × period, with instance+concept+period citations.
+   Outside the patterns → layer 2.
+2. **Abstention gate** — best dense score after the issuer filter below
+   the calibrated threshold (0.3921) ⇒ “Tidak ada di dokumen.” (“Not in
+   the documents.”), without calling the LLM.
+3. **LLM answer from context** — two-stage context (4 reranked lexical
+   chunks + 2 dense, max. 6); citations are printed **by code** from the
+   metadata of the chunks actually used (narrowed to chunks containing
+   figures quoted in the answer).
 
-## Prasyarat & mulai cepat
+## Prerequisites & quick start
 
-- Rust dengan toolchain terpin (`rust-toolchain.toml`, 1.99.0), `poppler-utils`
-  (`pdftotext`, `pdffonts`, `pdftoppm`); opsional `tesseract-ocr` untuk fallback OCR.
-- Salin contoh env lalu isi kunci NVIDIA (mode 600, dijaga gerbang verify):
+- Rust with the pinned toolchain (`rust-toolchain.toml`, 1.99.0),
+  `poppler-utils` (`pdftotext`, `pdffonts`, `pdftoppm`); optional
+  `tesseract-ocr` for the OCR fallback.
+- Copy the env template and fill in the NVIDIA key (mode 600, enforced by
+  the verify gate):
 
   ```bash
-  cp .env.example .env && chmod 600 .env   # isi NVIDIA_API_KEY
+  cp .env.example .env && chmod 600 .env   # set NVIDIA_API_KEY
   ```
 
-- Pertama kali, sinkronkan manifest + embed korpus (sekitar ±12 menit —
-  372 request embedding melewati limiter 2 dtk/request, anggaran 30 RPM):
+- First run, sync the manifest and embed the corpus (about ±12 minutes —
+  372 embedding requests through the 2 s/request limiter, 30 RPM budget):
 
   ```bash
   cargo run -- ingest
   ```
 
-## Perintah utama
+## Main commands
 
 ```
 scripts/verify.sh                  # permissions, fmt, clippy, test, build, corpus
-cargo run -- ingest                # sync manifest + XBRL, embed yang belum ada vektornya
-cargo run -- ingest --no-embed     # sync manifest/XBRL saja (tanpa provider)
-cargo run -- ask "<pertanyaan>"    # jawab dari index (read-only; tidak pernah sync, D40)
-cargo run -- ask --retrieve-only "<pertanyaan>"   # top-5 dense + skor + sumber
-cargo run -- ask --eval x          # BM25 vs reranked vs dense + holdout + XBRL + timing
-cargo run -- ask --eval --bm25-only x             # bagian offline saja
-cargo run -- --dir <korpus-lain> ask "<pertanyaan>"
+cargo run -- ingest                # sync manifest + XBRL, embed chunks missing vectors
+cargo run -- ingest --no-embed     # sync manifest/XBRL only (no provider calls)
+cargo run -- ask "<question>"      # answer from the index (read-only; never syncs, D40)
+cargo run -- ask --retrieve-only "<question>"   # top-5 dense + scores + sources
+cargo run -- ask --eval x          # BM25 vs reranked vs dense + holdout + XBRL + timings
+cargo run -- ask --eval --bm25-only x            # offline sections only
+cargo run -- --dir <other-corpus> ask "<question>"
 ```
 
-Diagnostik ingest: `--dump <file.pdf> [--columns]` (teks per halaman),
-`--dump-chunks` (ringkasan chunking per dokumen), `--dump-chunks-json <path>`
-(ekspor chunk JSON untuk audit). Benchmark lokal: `cargo bench`
-(`benches/perf.rs`, butuh `index_cache/chunks.json` dari `ingest`).
+Ingest diagnostics: `--dump <file.pdf> [--columns]` (text per page),
+`--dump-chunks` (chunking summary per document), `--dump-chunks-json <path>`
+(JSON export of chunks for audits). Local benchmark: `cargo bench`
+(`benches/perf.rs`, needs `index_cache/chunks.json` from `ingest`).
 
-> `ask` hanya membaca index yang dibangun `ingest`. `--dir` yang belum
-> terindeks atau berubah sejak ingest ditolak dengan pesan
-> “run ingest first” — tidak ada sync diam-diam di jalur baca.
+> `ask` only reads the index built by `ingest`. A `--dir` that is not
+> indexed (or changed since indexing) is rejected with “run ingest first” —
+> no silent syncing on the read path.
 
-## Kualitas terukur (korpus IDX kini, ingat batasannya)
+## Measured quality (current IDX corpus — mind the caveats)
 
-| Jalur | Hasil |
+| Path | Result |
 |---|---|
-| XBRL numerik golden | **7/7 eksak** deterministik |
-| BM25 mentah (golden) | recall@3 0,375 · MRR 0,292 |
-| Dense terfilter emiten (golden) | recall@3 0,250 · MRR 0,299 |
-| Reranked holdout (17 soal, gerbang CI ≥ 0,8) | **0,294 — FAIL, terdokumentasi** |
-| Benchmark lokal (optimized) | build 116 ms · search 5,47 ms/q · reranked 6,05 ms/q |
+| XBRL numeric golden | **7/7 exact**, deterministic |
+| Raw BM25 (golden) | recall@3 0.375 · MRR 0.292 |
+| Issuer-filtered dense (golden) | recall@3 0.250 · MRR 0.299 |
+| Reranked holdout (17 questions, CI gate ≥ 0.8) | **0.294 — FAIL, documented** |
+| Local benchmark (optimized) | build 116 ms · search 5.47 ms/q · reranked 6.05 ms/q |
 
-Batasan terbuka yang diakui (detail di `docs/DECISIONS.md` F-series):
-set ukur kecil dan non-blind; belum ada gate jawaban end-to-end otomatis
-(metrik = recall@3/MRR proksi konteks); angka di luar peta XBRL tetap
-lemah di retrieval; sitasi berpresisi per figur, belum per klaim.
-Dua varian reranker leksikal diukur *menurunkan* kualitas dan ditolak —
-tahap leksikal memakai urutan BM25 apa adanya.
+Acknowledged open limitations (details in the F-series of
+`docs/DECISIONS.md`): the measurement sets are small and non-blind; there
+is no automated end-to-end answer-quality gate (metrics are
+context-recall proxies); numbers outside the XBRL concept map remain weak
+in retrieval; citations are precise per quoted figure, not per claim.
+Two lexical-rerank variants were measured to *hurt* recall and rejected —
+the lexical stage keeps BM25 order as-is.
 
-## Struktur kode
+## Code structure
 
-| File | Tanggung jawab |
+| File | Responsibility |
 |---|---|
-| `src/main.rs` | CLI (`clap`), orkestrasi `ingest`/`ask`, cetak jawaban+sitasi |
-| `src/ingest.rs` | ekstraksi PDF (plain/kolom/campuran-per-halaman/OCR selektif), chunker generik, parser XBRL |
-| `src/rag.rs` | config env, manifest sync + cache XBRL, embedding NVIDIA via Rig, router XBRL, agent chat |
-| `src/store.rs` | vector store SQLite+sqlite-vec (`index_cache/vectors.db`), exact cosine |
-| `src/retrieval.rs` | tokenizer, BM25, reranker top-100, filter emiten, konteks dua tahap |
-| `src/eval.rs` | golden 9 soal + holdout 17 soal, metrik recall@3/MRR |
+| `src/main.rs` | CLI (`clap`), `ingest`/`ask` orchestration, prints answers+citations |
+| `src/ingest.rs` | PDF extraction (plain/columns/per-page mixed/selective OCR), generic chunker, XBRL parser |
+| `src/rag.rs` | env config, manifest sync + XBRL cache, NVIDIA embedding via Rig, XBRL router, chat agent |
+| `src/store.rs` | embedded vector store SQLite+sqlite-vec (`index_cache/vectors.db`), exact cosine |
+| `src/retrieval.rs` | tokenizer, BM25, top-100 rerank stage, issuer filter, two-stage context |
+| `src/eval.rs` | golden 9 questions + holdout 17 questions, recall@3/MRR metrics |
 
-State lokal (tidak pernah ter-commit): `index_cache/` (manifest JSON,
-cache XBRL, `vectors.db`), `.env`. Korpus di `data/` bersifat read-only.
+Local state (never committed): `index_cache/` (chunk manifest, XBRL cache,
+`vectors.db`), `.env`. The corpus under `data/` is read-only for agents.
 
-## Peta dokumen (`docs/`, urut baca)
+## Document map (`docs/`, in reading order)
 
-00 gambaran umum · 01 arsitektur · 02 korpus · 03 catatan Rig ·
-04 roadmap (kriteria + urutan eksekusi; semua fase selesai/berhenti-di-
-gerbang tercatat di sana) · 05 evaluasi · 06 model NVIDIA & anggaran RPM ·
-07 sumber daya host · 08 audit Fase 5 · 09 catatan belajar ·
-10 spike XBRL · `DECISIONS.md` (log D1–D68)
+00 overview · 01 architecture · 02 corpus · 03 Rig notes ·
+04 roadmap (per-phase criteria + execution order; completion/gate-stop
+recorded there) · 05 evaluation · 06 NVIDIA models & RPM budget ·
+07 host resources · 08 Phase 5 audit · 09 study notes ·
+10 XBRL spike · `DECISIONS.md` (decision log D1–D68)
 
-File pendukung agen AI ada di `AGENTS.md` (aturan utama) dan `.opencode/`
+Agent support files live in `AGENTS.md` (the main rules) and `.opencode/`
 (agents: `rig-scout`, `reviewer`, `tutor`; commands: `next`, `phase-done`,
-`verify`, `explain`; skills opsional).
+`verify`, `explain`; optional skills).

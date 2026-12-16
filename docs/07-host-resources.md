@@ -1,82 +1,84 @@
-# 07. Sumber daya host dan kesimpulannya
+# 07. Host resources and their conclusions
 
-Terukur langsung di mesin instabox ini (`lscpu`, `free`, `df`, cgroup, uji
-tulis disk, latensi jaringan). Fokus: kelayakan host untuk tiap fase,
-khususnya keputusan provider (D3 revisi ke NVIDIA API).
+Measured directly on this instabox machine (`lscpu`, `free`, `df`,
+cgroups, disk-write test, network latency). Focus: host feasibility per
+phase, especially the provider decision (D3 revision to the NVIDIA API).
 
-> **Status: potret pengukuran sekali waktu — bukan keadaan mesin kini.**
-> Angka di dokumen ini direkam untuk menopang keputusan provider D3
-> (direvisi 2026-12-09); tanggal kalender pengukuran aslinya tidak
-> tercatat di repo, dan potret aslinya dipertahankan apa adanya sebagai
-> catatan asal keputusan itu. Pengukuran ulang bertanggal 2026-12-15 ada
-> di seksi terakhir dokumen ini. Angka yang mudah berubah — persentase disk terpakai,
-> ruang bebas ±5.7 GiB, jejak `target/` dan registry cargo, versi
-> toolchain, serta latensi jaringan — wajib **diukur ulang** sebelum
-> dipakai mengambil keputusan baru. Yang bertahan sebagai dasar keputusan
-> adalah kesimpulan kualitatifnya: host tanpa GPU, sehingga inferensi
-> dilakukan remote (D3).
+> **Status: a one-time measurement snapshot — not the current machine
+> state.** The numbers in this document were recorded to support the D3
+> provider decision (revised 2026-12-09); the original measurement's
+> calendar date is not recorded in the repo, and the original snapshot
+> is preserved as-is as the record of that decision's origin. A dated
+> re-measurement from 2026-12-15 is in the last section of this
+> document. Fast-changing numbers — disk usage percentage, ±5.7 GiB free
+> space, `target/` and cargo-registry footprints, toolchain versions,
+> and network latency — must be **re-measured** before driving new
+> decisions. What stands as the decision basis is the qualitative
+> conclusion: a host without a GPU, so inference runs remotely (D3).
 
-## Yang terukur
-| Sumber daya | Hasil ukur |
+## What was measured
+| Resource | Measured result |
 |---|---|
-| OS / arsitektur | Debian 13 (trixie), x86_64 |
-| CPU | AMD EPYC, **4 core** (1 thread/core), tanpa kuota cgroup terbaca |
-| RAM | **7.8 GiB total, ±6.6 GiB available**, swap 4.0 GiB (nyaris tak terpakai) |
-| Disk proyek (`/data`) | 20 GiB, terpakai 72% saat diukur, bebas ±5.7 GiB — sumber daya paling ketat |
-| Tulis disk | ±1.5 GB/s (uji 64 MiB direct) — cepat |
-| GPU | **Tidak ada** |
-| Jaringan | ke endpoint NVIDIA ±40 ms total; ke crates.io ±18 ms |
-| Toolchain | rustc/cargo 1.99.0, poppler 25.03.0, python3 ada; Ollama tidak terpasang |
-| Jejak build | `target/` ±1.8 GiB; registry cargo ±1.3 GiB (keduanya di `/data`) |
+| OS / architecture | Debian 13 (trixie), x86_64 |
+| CPU | AMD EPYC, **4 cores** (1 thread/core), no readable cgroup quota |
+| RAM | **7.8 GiB total, ±6.6 GiB available**, 4.0 GiB swap (barely used) |
+| Project disk (`/data`) | 20 GiB, 72% used at measurement time, ±5.7 GiB free — the tightest resource |
+| Disk write | ±1.5 GB/s (64 MiB direct test) — fast |
+| GPU | **None** |
+| Network | to the NVIDIA endpoint ±40 ms total; to crates.io ±18 ms |
+| Toolchain | rustc/cargo 1.99.0, poppler 25.03.0, python3 present; Ollama not installed |
+| Build footprint | `target/` ±1.8 GiB; cargo registry ±1.3 GiB (both on `/data`) |
 
-## Kelayakan per fase
-Angka operasional pada tabel ini adalah potret asli pengukuran pertama;
-angka kininya (disk sisa 8.6 GiB, latensi NVIDIA ±67–73 ms) ada di
-"Pengukuran ulang 2026-12-15" di akhir dokumen ini.
+## Per-phase feasibility
+The operational numbers in the table below are the original first
+measurement's snapshot; today's numbers (8.6 GiB disk free, NVIDIA
+latency ±67–73 ms) are in “Re-measurement 2026-12-15” at the end of
+this document.
 
-| Fase | Layak? | Alasan |
+| Phase | Feasible? | Reason |
 |---|---|---|
-| Scaffold/build | Ya, terbukti | Rig+reqwest+rustls terkompilasi ±35 detik; `verify.sh` hijau |
-| Ekstraksi PDF + chunking | Ya, nyaman | Kerja teks CPU detik-an, RAM sepele |
-| BM25/retrieval lokal | Ya | Indeks ±10 ribu chunk jauh di bawah RAM |
-| Embedding dense **via NVIDIA API** | Ya, pilihan tepat | Latensi 40 ms; batch 32 teks pada 30 RPM operasional selesai dalam hitungan request |
-| Embedding/chat **lokal CPU** | Tidak praktis | Tanpa GPU: download model besar ke disk yang tersisa ±5.7 GiB + inferensi CPU lambat untuk pemakaian interaktif |
-| Fine-tuning lokal | Tidak | Tidak ada GPU; training adalah pekerjaan hosted terpisah (D25) |
-| Deploy dari host ini | Tidak relevan | Host adalah tempat mengembangkan/menguji, bukan melayani publik (D26) |
+| Scaffold/build | Yes, proven | Rig+reqwest+rustls compiled in ±35 seconds; `verify.sh` green |
+| PDF extraction + chunking | Yes, comfortably | Seconds of CPU text work, negligible RAM |
+| Local BM25/retrieval | Yes | A ±10k-chunk index is far below RAM |
+| Dense embedding **via the NVIDIA API** | Yes, the right choice | 40 ms latency; batches of 32 texts at the operational 30 RPM finish in requests, not minutes |
+| **Local-CPU** embedding/chat | Not practical | No GPU: large model downloads onto ±5.7 GiB of remaining disk + slow CPU inference for interactive use |
+| Local fine-tuning | No | No GPU; training is separate hosted work (D25) |
+| Deploying from this host | Not relevant | The host is for developing/testing, not public serving (D26) |
 
-## Kesimpulan
-1. Host ini mesin **mengembangkan dan menguji** yang sangat layak, bukan
-   mesin melayani model — selama inferensinya remote.
-2. Keputusan NVIDIA API (D3) terkonfirmasi: tanpa GPU, alternatif lokal
-   kalah di disk dan kecepatan sekaligus.
-3. Disk `/data` paling ketat: jangan unduh model lokal besar-besaran di
-   host ini; bila ruang menipis, `cargo clean` mengembalikan ±1.8 GiB dan
-   build ulang hanya ±35 detik — keduanya jejak terukur **saat potret
-   ini diambil**; ukur ulang sebelum mengandalkan angkanya kini.
+## Conclusions
+1. This host is a very capable **develop-and-test** machine, not a
+   model-serving one — as long as inference is remote.
+2. The NVIDIA API decision (D3) is confirmed: without a GPU, the local
+   alternative loses on disk and speed at once.
+3. `/data` disk is the tightest resource: do not download large local
+   models on this host; when space runs low, `cargo clean` reclaims
+   ±1.8 GiB and a rebuild takes only ±35 seconds — both footprints
+   measured **at snapshot time**; re-measure before relying on the
+   numbers today.
 
-## Pengukuran ulang 2026-12-15
+## Re-measurement 2026-12-15
 
-Diukur langsung pada instans sandbox ini saat sesi audit putaran kedua
-(`lscpu`, `free`, `df`, `rustc`/`cargo --version`, `pdftotext -v`,
-`du`, timing `curl` 3×). Instans ini dibuat pada 2026-12-15 dengan kelas
-yang sama dengan potret asli (4 vCPU, memori 8192 MiB, disk `/data`
-20 GiB), sehingga perbandingannya bermakna:
+Measured directly on this sandbox instance during the second audit
+round (`lscpu`, `free`, `df`, `rustc`/`cargo --version`,
+`pdftotext -v`, `du`, `curl` timing 3×). This instance was created on
+2026-12-15 in the same class as the original snapshot (4 vCPU, 8192 MiB
+RAM, 20 GiB `/data` disk), so the comparison is meaningful:
 
-| Sumber daya | Hasil ukur 2026-12-15 | vs potret asli |
+| Resource | 2026-12-15 measurement | vs. original snapshot |
 |---|---|---|
-| OS / arsitektur | Debian 13 (trixie), x86_64 | sama |
-| CPU | AMD EPYC, **4 core** (1 thread/core, `nproc` 4), kuota cgroup tidak terbaca | sama |
-| RAM | **7.8 GiB total, ±5.5 GiB available**, swap 4.0 GiB (nyaris tak terpakai) | sama kelas; available bergantung beban sesi |
-| Disk proyek (`/data`) | 20 GiB, terpakai **57%**, bebas **8.6 GiB** | jauh lebih kosong → **8.6 GiB** adalah angka disk sisa kini, bukan ±5.7 GiB |
-| GPU | **Tidak ada** (`/dev/nvidia*` tidak ada; `lspci` tanpa VGA/3D) | sama |
-| Jaringan | NVIDIA **±67–73 ms** (3× curl); crates.io **±17–22 ms** | crates.io konsisten (±18); NVIDIA lebih lambat dari ±40 ms pada potret asli |
-| Toolchain | rustc/cargo **1.99.0**, poppler **25.03.0**, python3 3.13.5 ada; Ollama tidak terpasang | sama persis |
-| Jejak build | `target/` belum ada (checkout ini belum pernah di-build); registry cargo **±1.1 GiB** | registry serupa (±1.3 GiB); `target/` kini nol |
+| OS / architecture | Debian 13 (trixie), x86_64 | same |
+| CPU | AMD EPYC, **4 cores** (1 thread/core, `nproc` 4), cgroup quota unreadable | same |
+| RAM | **7.8 GiB total, ±5.5 GiB available**, 4.0 GiB swap (barely used) | same class; availability depends on session load |
+| Project disk (`/data`) | 20 GiB, **57%** used, **8.6 GiB** free | much emptier → **8.6 GiB** is the current free-disk figure, not ±5.7 GiB |
+| GPU | **None** (no `/dev/nvidia*`; `lspci` shows no VGA/3D) | same |
+| Network | NVIDIA **±67–73 ms** (3× curl); crates.io **±17–22 ms** | crates.io consistent (±18 ms); NVIDIA slower than the ±40 ms snapshot |
+| Toolchain | rustc/cargo **1.99.0**, poppler **25.03.0**, python3 3.13.5 present; Ollama not installed | exactly the same |
+| Build footprint | `target/` absent (this checkout was never built); cargo registry **±1.1 GiB** | similar registry (±1.3 GiB); `target/` now zero |
 
-**Kesimpulan perbandingan:** kelas perangkat dan seluruh kesimpulan
-kelayakan kualitatif di atas tidak berubah — tetap tanpa GPU, tetap
-inferensi remote (D3), tetap disk `/data` sumber daya paling ketat. Yang
-bergerak hanyalah angka operasionalnya: ruang bebas kini 8.6 GiB dan
-latensi NVIDIA terukur ±67–73 ms pada sesi ini. Bila kelak instans ini
-diganti lagi, seksi ini yang tidak lagi berlaku dan wajib diukur ulang
-dengan cara yang sama.
+**Comparison conclusion:** the hardware class and every qualitative
+feasibility conclusion above are unchanged — still no GPU, still
+remote inference (D3), still `/data` disk as the tightest resource.
+Only the operational numbers moved: free space is now 8.6 GiB and NVIDIA
+latency measured ±67–73 ms in this session. If this instance is ever
+replaced, this section stops applying and must be re-measured the same
+way.

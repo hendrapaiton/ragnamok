@@ -1,104 +1,109 @@
-# 01. Arsitektur
+# 01. Architecture
 
-> Status rujukan: isi dokumen ini menggambarkan keadaan akhir proyek
-> (perilaku sistem sampai D52; keputusan sampai D59) — posisi kini di
-> checkout ini ditentukan `PROGRESS.md`.
+> Reference status: this document describes the project's final state
+> (system behavior through D52; decisions through D59) — the current
+> position in this checkout is determined by `PROGRESS.md`.
 
-## Alur data
+## Data flow
 ```
-sync:  ingest -> pindai *.pdf + *_Instance.zip di korpus -> bandingkan hash dengan
-       index_cache/chunks.json + xbrl.json -> parse hanya yang baru/berubah,
-       buang yang terhapus -> embedding hanya chunk baru ke vectors.db (D19/D41)
-ask:   baca index dari ingest (tanpa sync, D40); pertanyaan -> router XBRL kena?
-         ya  -> jawaban deterministik dari kode + sitasi instance+konsep+periode
-         tidak -> embed query -> cosine dense terbaik pasca-filter emiten >= 0,37?
-           tidak -> "Tidak ada di dokumen." (tanpa LLM)
-           ya    -> konteks dua tahap D42 (4 leksikal reranked + dense, total 6) -> Agent Rig
-       kode mencetak sitasi dari metadata chunk/instance terpakai (bukan LLM)
+sync:  ingest -> scan *.pdf + *_Instance.zip in the corpus -> compare hashes
+       with index_cache/chunks.json + xbrl.json -> parse only new/changed
+       files, drop deleted ones -> embed only new chunks into vectors.db (D19/D41)
+ask:   read the index from ingest (no sync, D40); question -> XBRL router hit?
+         yes -> deterministic answer from code + instance+concept+period citation
+         no  -> best dense cosine after issuer filter >= 0.37?
+           no  -> "Tidak ada di dokumen." (no LLM call)
+           yes -> D42 two-stage context (4 reranked lexical + dense, 6 total) -> Rig Agent
+       code prints citations from used chunk/instance metadata (not the LLM)
 ```
 
-Catatan: gerbang abstain membaca skor dense terbaik *setelah* filter emiten
-(D47) dengan ambang 0,37 dari kalibrasi live D48 (positif terlemah 0,5283
-vs negatif Q7 0,2064). Isolasi `--dir`: jalur XBRL menuntut hash isi arsip
-sumber cocok dengan cache, jalur RAG menuntut semua dokumen terindeks ada
-di `--dir` (D46/D47) — keduanya gagal-tertutup dengan pesan *run ingest first*.
+Note: the abstain gate reads the best dense score *after* the issuer
+filter (D47) with threshold 0.37 from live calibration D48 (weakest
+positive 0.5283 vs negative Q7 0.2064). `--dir` isolation: the XBRL path
+requires the source archive's content hash to match the cache, the RAG
+path requires every indexed document to exist in `--dir` (D46/D47) —
+both fail closed with a *run ingest first* message.
 
-## Modul
-| File | Tanggung jawab | Tidak boleh |
+## Modules
+| File | Responsibility | Must not |
 |---|---|---|
-| `src/main.rs` | parsing CLI (`clap`), orkestrasi `ask`/`eval`, cetak hasil/sitasi | logika bisnis (retrieval, parsing, embedding) |
-| `src/ingest.rs` | baca PDF (plain/kolom/OCR selektif D38), chunker generik, buat `Chunk`; parse instance XBRL jadi `XbrlDocument` | tahu soal Rig atau embedding |
-| `src/rag.rs` | config env/`.env`, sync manifest + cache XBRL, embedding NVIDIA + dense search, router/format XBRL, agent chat (retry maks. 3×, D52) | membaca PDF mentah |
-| `src/store.rs` | vector store SQLite + sqlite-vec (`vectors.db`, D41): validasi tanda tangan model+prefix+dim, upsert, exact cosine search | tahu soal BM25/query tekstual |
-| `src/retrieval.rs` | tokenizer, index BM25, reranker leksikal (100 kandidat), filter emiten, `merge_context` dua tahap (D42) | panggil API/model |
-| `src/eval.rs` | golden 9 soal + holdout 17 soal, metrik recall@3/MRR | mengubah perilaku retrieval |
+| `src/main.rs` | CLI parsing (`clap`), `ask`/`eval` orchestration, printing results/citations | business logic (retrieval, parsing, embedding) |
+| `src/ingest.rs` | reading PDFs (plain/columns/selective OCR D38), generic chunker, building `Chunk`s; parsing XBRL instances into `XbrlDocument` | know about Rig or embedding |
+| `src/rag.rs` | env/`.env` config, manifest sync + XBRL cache, NVIDIA embedding + dense search, XBRL router/formatting, chat agent (retry max. 3×, D52) | read raw PDFs |
+| `src/store.rs` | SQLite + sqlite-vec vector store (`vectors.db`, D41): validates model+prefix+dimension signature, upsert, exact cosine search | know about BM25/textual queries |
+| `src/retrieval.rs` | tokenizer, BM25 index, lexical reranker (100 candidates), issuer filter, two-stage `merge_context` (D42) | call APIs/models |
+| `src/eval.rs` | golden 9 questions + holdout 17 questions, recall@3/MRR metrics | change retrieval behavior |
 
-## Kontrak data
+## Data contract
 ```rust
 pub struct Chunk {
-    pub chunk_id: String,       // hash konten stabil FNV-1a (D19)
-    pub doc_id: String,         // path relatif dari akar korpus
-    pub title: String,          // judul sampul atau nama file
-    pub file: String,           // nama file asli
+    pub chunk_id: String,       // stable FNV-1a content hash (D19)
+    pub doc_id: String,         // path relative to the corpus root
+    pub title: String,          // cover title or file name
+    pub file: String,           // original file name
     pub page: u32,              // 1-based
-    pub section: Option<String>,// heading terdeteksi yang berlaku
-    pub text: String,           // teks asli chunk
+    pub section: Option<String>,// applicable detected heading
+    pub text: String,           // original chunk text
 }
 ```
-Teks yang di-embed = `embedded_text()`:
-`format!("[{doc_id} | {title} | {section|-}] {text}")` — prefix v3 memuat
-nama bagian (D42). Prefix wajib: potongan teks sendirian tidak menyebut
-dokumennya. Versi format ada di `PREFIX_VERSION` (`rag.rs`).
+Embedded/searched text = `embedded_text()`:
+`format!("[{doc_id} | {title} | {section|-}] {text}")` — prefix v3 includes
+the section name (D42). The prefix is mandatory: a bare text fragment does
+not name its document. The format version lives in `PREFIX_VERSION`
+(`rag.rs`).
 
-Chunking generik (D31): ekstraksi kolom berbasis koordinat untuk semua PDF,
-lalu packing baris ≤500 karakter (`MAX_CHARS`, D33) dengan flush di heading
-terdeteksi; nomor/pengesah dokumen kini ditemukan dari teks halaman header
-apa adanya (ikut ter-chunk sebagai teks biasa).
+Generic chunking (D31): coordinate-based column extraction for all PDFs,
+then line packing ≤500 characters (`MAX_CHARS`, D33) with flushes at
+detected headings; document numbers/attestations are now found from
+header-page text as-is (chunked as ordinary text).
 
-`chunk_id` (D19): hash deterministik dan stabil antar run atas
-`(doc_id, page, section, index kemunculan, text)` — FNV-1a eksplisit
-(`stable_hash_hex`), bukan `DefaultHasher` yang tidak dijamin stabil lintas
-versi compiler.
+`chunk_id` (D19): deterministic hash stable across runs over
+`(doc_id, page, section, occurrence index, text)` — explicit FNV-1a
+(`stable_hash_hex`/`hash_hex`), not `DefaultHasher`, which is not
+guaranteed stable across compiler versions.
 
-Vektor produksi di `index_cache/vectors.db` (D41, milik `store.rs`). Tabel
-bertanda tangan `"{model}|{prefix_version}|{dim}"`: saat DB dibuka tanda
-tangan divalidasi; tidak cocok berarti DB basi — isinya dibuang dan dibangun
-ulang dengan warning, tidak pernah dipakai diam-diam (D19). Cache JSON lama
-hanya tersisa sebagai sumber migrasi sekali jalan di `rag.rs`.
+Production vectors live in `index_cache/vectors.db` (D41, owned by
+`store.rs`). The signed table is `"{model}|{prefix_version}|{dim}"`: on
+open the signature is validated; a mismatch means a stale DB — its
+contents are dropped and rebuilt with a warning, never used silently
+(D19). The old JSON cache survives only as a one-time migration source
+in `rag.rs`.
 
-## Keluaran `ask`
-Selalu berisi jawaban, diikuti daftar sumber `doc_id, hal. N`.
+## `ask` output
+Always contains the answer, followed by a source list `doc_id, hal. N`.
 
-Sitasi bersifat deterministik (D14): `doc_id` dan `page` diambil dari
-metadata chunk konteks terpilih dan dicetak kode (`main.rs`), bukan ditulis
-LLM. Sejak D52, bila jawaban mengutip figur ≥6 digit, hanya chunk yang
-memuat figur itu yang dikutip (fallback semua chunk bila tidak ada figur/
-match — tidak pernah nol), dan preamble melarang spekulasi alasan perbedaan
-angka. Bila model sendiri menjawab abstain, daftar `Sumber:` tidak dicetak.
+Citations are deterministic (D14): `doc_id` and `page` come from the
+metadata of selected context chunks and are printed by code, not written
+by the LLM. Since D52, when the answer quotes figures of ≥6 digits, only
+chunks containing those figures are cited (fallback to all chunks when
+there is no figure/match — never zero), and the preamble forbids
+speculating about reasons for number differences. When the model itself
+abstains, the `Sumber:` list is not printed.
 
-Manifest korpus (D31): `index_cache/chunks.json` menyimpan per dokumen
-`doc_id`, hash isi file, `chunker_version`, status (`Ok`/`Failed`), dan chunk
-hasil parsing. Sync memakai ulang chunk yang hash + versinya cocok; beda
-versi memaksa re-chunk. Satu korpus aktif: ganti `--dir` mengganti state.
-Manifest XBRL (D37, `index_cache/xbrl.json`) memakai pola hash yang sama;
-router numerik hanya menjawab dari konteks tanpa dimensi dan hanya bila
-perusahaan+konsep+periode unik.
+Corpus manifest (D31): `index_cache/chunks.json` stores per document
+`doc_id`, file content hash, `chunker_version`, status (`Ok`/`Failed`),
+and parsed chunks. Sync reuses chunks whose hash and version match; a
+version change forces re-chunking. One active corpus: changing `--dir`
+replaces the state. The XBRL manifest (D37, `index_cache/xbrl.json`)
+uses the same hash pattern; the numeric router answers only from
+dimension-less contexts and only when company+concept+period is unique.
 
-## Tokenisasi BM25 (D23, disesuaikan D42)
-BM25 dihitung atas teks yang sama persis dengan teks embed dense (prefix +
-teks). Aturannya sengaja polos:
-- Huruf kecil dulu (Unicode lowercase).
-- Token = rentang maksimal karakter alfanumerik Unicode; selebihnya pemisah.
-  Kode dokumen terpecah per segmen tanda hubung (D42 juga menyatukan pemisah
-  ribuan) — pertanyaan dinilai dari kemunculan bersama segmen-segmennya.
-- Tanpa stopword dan tanpa stemming pada baseline.
-- Boost field judul bagian (BM25F-style): token nama section dihitung tiga
-  kali total agar query yang menyebut nama bagian menemukan chunknya.
-- Fungsi tokenisasi murni di `retrieval.rs` (tanpa model), diuji unit.
+## BM25 tokenization (D23, adjusted by D42)
+BM25 is computed over exactly the same text as dense embedding (prefix +
+text). The rules are deliberately plain:
+- Unicode lowercase first.
+- Token = maximal run of Unicode alphanumeric characters; everything
+  else is a separator. Document codes split per hyphen segment (D42 also
+  unifies thousand separators) — questions are judged by co-occurrence
+  of the segments.
+- No stopwords and no stemming in the baseline.
+- Section-title field boost (BM25F-style): section-name tokens are
+  counted three times in total so queries naming a section find its chunk.
+- The tokenization function is pure in `retrieval.rs` (no model), unit-tested.
 
-## Prinsip
-- Fungsi murni untuk logika (chunking, parsing, retrieval leksikal) agar
-  mudah diuji tanpa model.
-- Error dengan konteks: `.with_context(|| format!("reading {path}"))`.
-- Async hanya di `rag.rs` dan `main.rs` (Rig memakai `tokio`). `ingest.rs`,
-  `retrieval.rs`, dan `store.rs` sinkron.
+## Principles
+- Pure functions for logic (chunking, parsing, lexical retrieval) so they
+  are testable without a model.
+- Errors with context: `.with_context(|| format!("reading {path}"))`.
+- Async only in `rag.rs` and `main.rs` (Rig uses `tokio`). `ingest.rs`,
+  `retrieval.rs`, and `store.rs` are synchronous.

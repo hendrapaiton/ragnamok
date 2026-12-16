@@ -1,18 +1,18 @@
 ---
 name: jaga-sederhana
-description: Jaga kode tetap kecil dan terbaca — perubahan terkecil yang tuntas, tanpa abstraksi prematur. Pakai saat menulis/memangkas kode, memilih dependensi, atau saat user berkata "ponytail", "be lazy", "yagni", atau mengeluh over-engineering.
+description: Keep code small and readable — the smallest change that fully completes the task, no premature abstraction. Use when writing/trimming code, choosing dependencies, or when the user says "ponytail", "be lazy", "yagni", or complains about over-engineering.
 ---
 
-# Jaga sederhana
+# Keep it simple
 
-Aturan kanonisnya di Hard Rule 3 `AGENTS.md` (file sumber yang diizinkan —
-termasuk pengecualian `benches/perf.rs` D51 — dan entri `DECISIONS.md`
-untuk dependensi baru) dan aturan anti-abstraksi di `docs/00-overview.md`
-(trait/abstraksi baru hanya bila ada dua implementasi nyata). Skill ini
-menambahkan dua heuristik penerapan:
+The canonical rules live in Hard Rule 3 of `AGENTS.md` (allowed source
+files — including the `benches/perf.rs` D51 exception — and the
+`DECISIONS.md` entry for new dependencies) and the anti-abstraction rule
+in `docs/00-overview.md` (a new trait/abstraction only with two real
+implementations). This skill adds two application heuristics:
 
-- Perubahan terkecil yang benar-benar menyelesaikan tugas; jawaban yang
-  dipahami manusia sibuk dalam satu kali baca. Pisahkan fungsi murni agar
-  mudah diuji tanpa model/API (prinsip modul di `docs/01-architecture.md`).
-- Bila ada jalan yang jauh lebih pendek (hapus kode, pakai std, pakai fitur
-  yang sudah ada di Rig), pilih itu dan katakan alasannya satu kalimat.
+- The smallest change that actually completes the task; an answer a busy
+  human grasps in one read. Separate pure functions so they are easy to
+  test without a model/API (module principle in `docs/01-architecture.md`).
+- When a far shorter path exists (delete code, use std, use features
+  already in Rig), take it and say why in one sentence.

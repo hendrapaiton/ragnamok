@@ -1,96 +1,103 @@
-# 08. Audit Fase 5 (stretch): embedder lokal, fine-tuning, deploy
+# 08. Phase 5 audit (stretch): local embedder, fine-tuning, deploy
 
-Status: audit selesai; adopsi hanya seperlunya (jalur lokal opsional).
-Submission issue Rig dan deploy apa pun membutuhkan akun eksternal pengguna
-dan tidak dilakukan dari sini.
+Status: audit complete; adoption only as needed (optional local path).
+An upstream Rig issue submission and any deployment need the user's
+external accounts and are not done from here.
 
-> **Label era untuk semua angka eksperimen di dokumen ini:** pengukuran
-> di seksi 1 dilakukan pada **korpus awal proyek (15 dokumen pra-D32)**,
-> bukan korpus IDX kini — korpus awal itu sudah dihapus permanen pada D32
-> (lihat `docs/02-corpus.md`). Angka kini ada di seksi "Angka kanonis
-> kini" di `docs/DECISIONS.md`; jangan mencampur kedua eranya.
-> **Relevansi praktis tersisa: justifikasi historis keputusan D29 saja.**
-> Pengukuran ulang tidak mungkin — korpus awal sudah dihapus permanen
-> (D32) dan tidak ada di checkout ini — sehingga angka-angka di dokumen
-> ini tidak akan diperbarui dan tidak boleh menjadi dasar keputusan
-> embedder lokal baru tanpa eksperimen baru pada korpus kini.
+> **Era label for every experiment number in this document:** the
+> measurements in section 1 were taken on **the project's early corpus
+> (15 pre-D32 documents)**, not today's IDX corpus — that early corpus
+> was permanently deleted in D32 (see `docs/02-corpus.md`). Current
+> numbers live in the "Canonical numbers now" section of
+> `docs/DECISIONS.md`; never mix the two eras.
+> **Remaining practical relevance: historical justification for D29
+> only.** Re-measurement is impossible — the early corpus was
+> permanently deleted (D32) and is not in this checkout — so the numbers
+> in this document will not be updated and must not ground a new
+> local-embedder decision without a fresh experiment on today's corpus.
 
-## 1. Embedder lokal bawaan Rig (0.47.2, terverifikasi crates.io + source)
-- `rig-candle` 0.47.2 adalah **completion** lokal (Llama, SmolLM2, Qwen3),
-  **bukan embedding** — asumsi “embedding dengan candle” gugur untuk versi ini.
-- `rig-fastembed` 0.47.2 adalah integrasi fastembed-rs (ONNX); model diunduh
-  dari Hugging Face saat pertama dipakai, runtime ONNX saat build.
+## 1. Rig's built-in local embedder (0.47.2, verified via crates.io + source)
+- `rig-candle` 0.47.2 is local **completion** (Llama, SmolLM2, Qwen3),
+  **not embedding** — the “embedding with candle” assumption fails for
+  this version.
+- `rig-fastembed` 0.47.2 is a fastembed-rs (ONNX) integration; the model
+  downloads from Hugging Face on first use, the ONNX runtime at build time.
 
-Eksperimen terukur pada korpus awal proyek — 15 dokumen pra-D32 yang
-kemudian dihapus permanen (D32), dengan set soal era itu — lewat fitur
-opsional `local-embed` (default **mati**):
+Measured experiment on the project's early corpus — 15 pre-D32 documents
+later permanently deleted (D32), with that era's question set — through
+the optional `local-embed` feature (default **off**):
 
-| Metode | recall@3 | MRR |
+| Method | recall@3 | MRR |
 |---|---|---|
 | NVIDIA nemotron-embed-1b (remote) | 0.706 | 0.641 |
-| Lokal MultilingualE5Small via rig-fastembed (384d) | **0.912** | **0.834** |
+| Local MultilingualE5Small via rig-fastembed (384d) | **0.912** | **0.834** |
 | BM25 (baseline) | **1.000** | 0.971 |
 
-Jangan bandingkan langsung dengan angka korpus IDX kini (BM25 mentah
-0,375; dense mentah 0,125 — `docs/DECISIONS.md`, "Angka kanonis kini",
-D42): korpus dan set soalnya berbeda era.
+Never compare these directly with today's IDX-corpus numbers (raw BM25
+0.375; raw dense 0.125 — `docs/DECISIONS.md`, "Canonical numbers now",
+D42): different corpus and question set era.
 
-Kegagalan dense (lokal maupun remote) terkonsentrasi pada pertanyaan kode
-eksak — kelemahan semantik yang sama, bukan mismatch bahasa domain.
+Dense failures (local and remote alike) concentrate on exact-code
+questions — the same semantic weakness, not a domain-language mismatch.
 
-Keputusan (D29): jalur lokal dipertahankan sebagai **opsi offline**
-(feature-gated, tidak mengubah build default, bukan gerbang abstain —
-margin gerbang lokal terlalu tipis dibanding cosine NVIDIA).
+Decision (D29): the local path stays as an **offline option**
+(feature-gated, does not change the default build, is not the abstain
+gate — the local gate margin is too thin compared with NVIDIA cosines).
 
-## 2. Fine-tuning: gerbang D25 tidak terpicu
-Error analysis menunjukkan kegagalan dense adalah pertanyaan kode eksak
-(lexical), bukan mismatch bahasa domain korpus. Tidak ada bukti mismatch
-bahasa yang menjadi syarat D25 — eksperimen fine-tuning **tidak dijalankan**.
-Golden set juga tidak boleh masuk data latih dalam kondisi apa pun.
+## 2. Fine-tuning: the D25 gate did not trigger
+Error analysis shows dense failures are exact-code (lexical) questions,
+not corpus domain-language mismatch. There is no evidence of the
+language mismatch D25 requires — the fine-tuning experiment **was not
+run**. The golden set must never enter training data under any condition.
 
-## 3. Vector store alternatif (sudah dieksekusi di D41)
-Perbandingan store di belakang antarmuka yang sama selesai dengan pilihan
-SQLite + sqlite-vec (`src/store.rs`): satu file, tanpa server, cukup untuk
-±10 ribu chunk. Alternatif yang ditolak terukur: server eksternal (perlu
-proses terpisah) dan store yang lebih berat.
+## 3. Alternative vector stores (executed in D41)
+The store comparison behind the same interface ended with SQLite +
+sqlite-vec (`src/store.rs`): one file, no server, enough for ±10k
+chunks. Rejected measured alternatives: external servers (a separate
+process) and heavier stores.
 
-## 4. Deploy
-Pasca-MVP saja, hanya bila syarat D26 terpenuhi: artifact index pra-embed,
-korpus privat di luar git, proteksi kuota 40 RPM di endpoint publik.
-Core CLI yang sama menjadi basisnya; host pengembangan (`docs/07-host-resources.md`) bukan
-tempat melayani.
+## 4. Deployment
+Post-MVP only, and only when D26's conditions hold: a pre-embedded
+index artifact, a private corpus outside git, quota protection for the
+40 RPM limit at a public endpoint. The same CLI core is the basis; the
+development host (`docs/07-host-resources.md`) is not a serving place.
 
-## 5. Addendum audit eksekusi ulang (2026-12-15, korpus IDX kini)
+## 5. Re-run audit addendum (2026-12-15, today's IDX corpus)
 
-Eksperimen baru pada korpus IDX berjalan (11.071 chunk yang sama persis
-dengan jalur NVIDIA; scratch di luar repo, `rig-fastembed =0.47.2`
-langsung, model `MultilingualE5Small` 384d, teks embed mentah tanpa
-prefix E5 `query:`/`passage:` — keterbatasan yang dicatat):
+A fresh experiment on the running IDX corpus (11,071 chunks, exactly
+the same ones as the NVIDIA path; scratch outside the repo,
+`rig-fastembed =0.47.2` directly, local `MultilingualE5Small` 384d, raw
+embedded texts without E5 `query:`/`passage:` prefixes — a recorded
+limitation):
 
-| Metode | recall@3 | MRR | Waktu embed 11.071 chunk |
+| Method | recall@3 | MRR | Time to embed 11,071 chunks |
 |---|---|---|---|
-| BM25 (Fase 3) | 0,250 | 0,126 | — (lokal instan) |
-| NVIDIA nemotron (remote) | 0,125 | 0,054 | 12m22s (didominasi limiter D24) |
-| Lokal MultilingualE5Small | **0,000** | **0,007** | 264 dtk (42 teks/dtk, CPU) |
+| BM25 (Phase 3) | 0.250 | 0.126 | — (instant, local) |
+| NVIDIA nemotron (remote) | 0.125 | 0.054 | 12m22s (limiter-dominated, D24) |
+| Local MultilingualE5Small | **0.000** | **0.007** | 264 s (42 texts/s, CPU) |
 
-Temuan pendukung:
+Supporting findings:
 
-- `rig-candle 0.47.2` diverifikasi ulang dari source: ekspornya API
-  generasi/completion (`GenerationConfig`, `CandleCompletionResponse`),
-  tidak ada API embedding — klaim seksi 1 tetap benar.
-- Skor cosine lokal terkompresi (terbaik per soal 0,89–0,93 termasuk
-  negatif) — margin gerbang abstain lokal memang tipis seperti dicatat
-  D29, dan di korpus numerik IDX ini kualitasnya jauh di bawah remote.
-- Beban adopsi lokal: unduhan model 465 MB (ke `.fastembed_cache/` di
-  direktori kerja secara default — artefak eksperimen sudah dibuang) +
-  unduhan biner ONNX Runtime saat build (`ort-download-binaries`).
+- `rig-candle` 0.47.2 re-verified from source: its exports are a
+  generation/completion API (`GenerationConfig`,
+  `CandleCompletionResponse`); there is no embedding API — section 1's
+  claim still holds.
+- Local cosine scores are compressed (best per question 0.89–0.93,
+  negatives included) — the local abstain-gate margin is indeed thin as
+  D29 noted, and on this numeric IDX corpus its quality is far below
+  the remote path.
+- Local adoption burden: a 465 MB model download (into
+  `.fastembed_cache/` in the working directory by default — the
+  experiment artifact was discarded) plus ONNX Runtime binary downloads
+  at build time (`ort-download-binaries`).
 
-Keputusan eksekusi ulang (D63): embedder lokal **tidak** menjadi jalur
-produksi maupun dependensi proyek (bukan sekadar feature mati) — hanya
-dibuka lagi bila kebutuhan offline muncul, dengan eksperimen +
-kalibrasi baru. Gerbang fine-tuning D25 tetap tidak terpicu: kegagalan
-retrieval Fase 3–4 terkonsentrasi pada soal numerik/kode eksak (BM25
-juga lemah di sana), bukan mismatch bahasa domain; golden set tetap
-dilarang masuk data latih. Deploy web tetap pasca-MVP: syarat D26 belum
-terpenuhi (korpus sampel justru ter-commit di repo ini, belum ada
-artifact index yang dibagikan, belum ada proteksi kuota endpoint publik).
+Re-run verdict (D63): the local embedder does **not** become the
+production path or a project dependency at all (stricter than D29's
+feature-gated-off) — it reopens only if an offline requirement appears,
+with a fresh experiment and calibration. The D25 fine-tuning gate stays
+untriggered: Phase 3–4 retrieval failures concentrate on numeric/
+exact-token questions (BM25 is weak there too), not domain-language
+mismatch; the golden set stays out of training. Web deployment stays
+post-MVP: D26's conditions are unmet (the sample corpus is committed in
+this repo, no shared pre-embedded index artifact exists, no public
+endpoint quota protection).

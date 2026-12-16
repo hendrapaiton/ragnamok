@@ -1,16 +1,16 @@
 ---
 name: tanya-kritis
-description: Interogasi rencana/keputusan secara kritis sampai benar-benar dipahami bersama. Pakai saat user ingin stress-test pemikiran, berkata "grill", atau keputusan belum jelas di pohon keputusannya.
+description: Critically interrogate a plan/decision until genuinely understood together. Use when the user wants to stress-test their thinking, says "grill", or a decision is unclear in its decision tree.
 ---
 
-# Tanya kritis
+# Critical questioning
 
-Petakan keputusan sebagai pohon: tiap keputusan bercabang ke keputusan lain.
+Map decisions as a tree: each decision branches into further decisions.
 
-1. **Frontier** = keputusan yang prasyaratnya sudah terjawab — hanya itu
-   yang ditanyakan sekarang, sekaligus dalam satu ronde.
-2. Tiap pertanyaan dinomori, sertakan jawaban rekomendasi + alasan singkat.
-3. Tunggu jawaban user sebelum ronde berikutnya; jangan menebak jawaban
-   yang belum didengar.
-4. Berhenti dan rangkum keputusan final ketika pohon habis — jangan
-   mengarang fase/langkah baru di luar yang disepakati.
+1. **Frontier** = decisions whose prerequisites are already answered —
+   ask only those, all at once in one round.
+2. Number each question; include the recommended answer + brief reason.
+3. Wait for the user's answers before the next round; never guess
+   unheard answers.
+4. Stop and summarize the final decisions when the tree is exhausted —
+   never invent new phases/steps beyond what was agreed.
