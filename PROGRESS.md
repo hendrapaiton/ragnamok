@@ -1,9 +1,10 @@
 # PROGRESS — status terkini (baca ini dulu)
 
-Terakhir diperbarui: 2026-12-15 — Pasca-Fase 9 irisan 2 (D42 dua tahap +
-holdout, D46/D47 filter emiten, D48 kalibrasi) **selesai dengan gerbang
-holdout FAIL terdokumentasi** (0,294 < 0,8; D67); `verify.sh` hijau.
-Berikutnya irisan 3: D50/D51 benchmark lokal, menunggu OK user.
+Terakhir diperbarui: 2026-12-16 — **Pasca-Fase 9 (D38–D52) selesai**:
+irisan 3 (D50 timing + D51 criterion) terpasang dan terukur; sweep akhir
+per keputusan di Log sesi (D68). Dua batasan terdokumentasi tetap
+terbuka: reranker D42 ditolak pengukuran, gerbang holdout FAIL (0,294).
+`verify.sh` hijau. Roadmap selesai; keputusan fase berikutnya milik user.
 (Reset titik mulai
 dari 0, penataan
 ulang repo D55/D56, audit konsistensi S1–S9/B1–B3/R1–R7, dan pin eksak
@@ -14,7 +15,7 @@ plugin Superpowers D59 tetap tercatat di Log sesi.)
 > **Baca status dalam dua lapis — jangan tertukar.**
 > - **Posisi kini (checkout ini): mulai dari 0.** Kotak centang di bawah
 >   adalah satu-satunya penanda progres eksekusi di checkout ini; saat ini
->   Pasca-Fase 9 irisan 2 selesai (gerbang holdout FAIL tercatat); irisan 3 belum.
+>   Pasca-Fase 9 (D38–D52) selesai; roadmap habis, menunggu keputusan user.
 > - **Status rujukan (`docs/04-roadmap.md`): keadaan akhir yang pernah
 >   dicapai proyek** sebelum repo ditata ulang untuk mulai dari 0
 >   (D55/D56) — perilaku sistem tercatat sampai D52, keputusan sampai D59.
@@ -44,9 +45,8 @@ plugin Superpowers D59 tetap tercatat di Log sesi.)
       sesi) *(rujukan: selesai)*
       ← berikutnya (pasca-Fase 9 bertahap), menunggu OK user
 
-Pasca-Fase 9 (D38–D52) dikerjakan berurutan di checkout ini:
-irisan 1 D38+D41 dan irisan 2 D42/D46/D47/D48 selesai (lihat Log sesi);
-berikutnya irisan 3 D50/D51.
+Pasca-Fase 9 (D38–D52) selesai berurutan di checkout ini dalam 3 irisan
+(lihat Log sesi). Roadmap resmi habis di sini.
 
 Kriteria tiap fase: `docs/04-roadmap.md`. Aturan kerja: `AGENTS.md`.
 
@@ -64,6 +64,27 @@ Kriteria tiap fase: `docs/04-roadmap.md`. Aturan kerja: `AGENTS.md`.
 - [x] `scripts/verify.sh` hijau, lalu berhenti dan minta OK user
 
 ## Log sesi
+- 2026-12-16: **Pasca-Fase 9 irisan 3 selesai (D50/D51) — roadmap tuntas.**
+  D50: `Instant` timing per seksi di `--eval` (load chunks 98 ms; BM25
+  build+golden 787 ms; reranked golden+holdout 1.019 ms; dense
+  ensure+queries 5.868 ms — build debug, kelas orde saja). D51:
+  `benches/perf.rs` + criterion `=0.8.2` (dev-dependency, harness=false;
+  modul sumber via `#[path]` tanpa target lib baru), terukur optimized
+  pada 11.893 chunk: build **116 ms**, search_all **5,47 ms/q**,
+  reranked **6,05 ms/q** (banding referensi D51: 123 ms / 3,24 / 1,86
+  pada korpus berbeda). Sweep akhir D52 (D68): D38 OCR selektif ✓,
+  D39 nama idx-rag ✓, D40 sync hanya di ingest ✓, D41 SQLite+sqlite-vec ✓,
+  D42 struktur dua tahap ✓ tetapi reranker ditolak pengukuran dan
+  gerbang holdout ≥0,8 FAIL (0,294) — batasan terbuka terdokumentasi,
+  bukan klaim selesai; D43 gerbang izin ✓; D44 dokumen cermin kode ✓
+  (addendum bertanggal); D45 routing “jumlah aset” ✓; D46/D47 isolasi
+  `--dir` kedua jalur + filter emiten + alias ✓; D48 threshold
+  terkalibrasi ulang **0,3921** pada pipeline ini ✓; D49 model chat
+  glm-5.3-flash ✓; D50/D51 (entri ini) ✓; D52 sitasi per figur, preamble,
+  retry chat 3× (+ retry embed 3×, D67), tes live `#[ignore]`,
+  set non-blind diterima sebagai batasan F-series ✓.
+  `verify.sh` ALL GREEN termasuk target bench. Berhenti: roadmap resmi
+  (Fase 0–9 + pasca D38–D52) habis — keputusan lanjutan milik user.
 - 2026-12-15: **Pasca-Fase 9 irisan 2 selesai (D42/D46/D47/D48), gerbang
   holdout FAIL tercatat.** Konteks jawaban dua tahap: 4 leksikal +
   2 dense (dedup, maks 6); dense & gerbang abstain pasca-filter emiten

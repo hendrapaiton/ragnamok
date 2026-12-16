@@ -141,6 +141,21 @@ dipertahankan agar rujukan silang di dokumen lain tetap sah.
   store basi-prefix kini di-reset segera (bukan terpakai diam-diam,
   dengan tes regresi), dan embedding per-batch retry 3× backoff
   (502 provider saat re-embed 12 menit).
+- **D68 Pasca-Fase 9 irisan 3 (D50/D51) + sweep D52** — timing lokal
+  `Instant` per seksi di `--eval` (D50, tanpa dependensi baru; terpisah
+  dari metrik kualitas). Benchmark criterion `=0.8.2` di
+  `benches/perf.rs` (pengecualian D51; modul sumber di-include via
+  `#[path]`, tanpa target lib baru), terukur pada host ini (optimized,
+  11.893 chunk): build index BM25 **116 ms**, search semua dokumen
+  **5,47 ms/query**, reranked **6,05 ms/query** — orde yang sama dengan
+  angka referensi D51 (123 ms / 3,24 / 1,86) pada korpus/chunker
+  berbeda. Sweep akhir D38–D52: semua keputusan terimplementasi di
+  checkout ini kecuali dua batasan terdokumentasi — reranker D42
+  ditolak oleh pengukuran (D67) dan gerbang holdout ≥0,8 FAIL
+  (0,294; butuh redesign chunker kelas v9, di luar lingkup pasca-Fase 9
+  tanpa keputusan roadmap baru). Item D52 lain (sitasi per figur,
+  preamble anti-spekulasi, retry chat maks. 3×, set non-blind diterima
+  sebagai batasan F5) sudah terpasang sejak fase masing-masing.
 
 ## Data & korpus
 - **D4 Prefix metadata** — teks embed selalu `[doc_id | title | section] text`;

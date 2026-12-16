@@ -208,10 +208,18 @@ async fn main() -> anyhow::Result<()> {
             bm25_only,
         } => {
             if *eval {
+                // D50: local Instant timings per section, kept separate
+                // from the quality metrics below.
+                let t_load = std::time::Instant::now();
                 let chunks = rag::load_corpus_chunks(
                     std::path::Path::new(corpus_dir),
                     &rag::default_manifest_path(),
                 )?;
+                println!(
+                    "timing: load chunks {:.1} ms",
+                    t_load.elapsed().as_secs_f64() * 1000.0
+                );
+                let t_bm25 = std::time::Instant::now();
                 let index = retrieval::Bm25Index::build(&chunks);
                 let report = eval::evaluate(&chunks, |q| {
                     index
@@ -231,6 +239,11 @@ async fn main() -> anyhow::Result<()> {
                     "  recall@3 = {:.3}  MRR = {:.3}",
                     report.recall_at_3, report.mrr
                 );
+                println!(
+                    "timing: BM25 build+golden-eval {:.1} ms",
+                    t_bm25.elapsed().as_secs_f64() * 1000.0
+                );
+                let t_rerank = std::time::Instant::now();
                 // D42: lexical reranking over BM25 top-100 (golden + holdout).
                 let rerank = |q: &str| {
                     retrieval::reranked_search(&index, &chunks, q)
@@ -262,6 +275,10 @@ async fn main() -> anyhow::Result<()> {
                         "FAIL"
                     }
                 );
+                println!(
+                    "timing: reranked golden+holdout eval {:.1} ms",
+                    t_rerank.elapsed().as_secs_f64() * 1000.0
+                );
                 if *bm25_only {
                     println!("dense: skipped (--bm25-only)");
                 } else {
@@ -270,6 +287,7 @@ async fn main() -> anyhow::Result<()> {
                             println!("dense: pending — {e:#}");
                         }
                         Ok(config) => {
+                            let t_dense = std::time::Instant::now();
                             let (store, newly) = rag::ensure_vectors(
                                 &config,
                                 &chunks,
@@ -332,6 +350,10 @@ async fn main() -> anyhow::Result<()> {
                             println!(
                             "  kalibrasi abstain: positif terlemah={weakest:.4} negatif Q7={negative_best:.4} -> threshold={threshold:.4}"
                         );
+                            println!(
+                                "timing: dense ensure+queries+search {:.1} ms",
+                                t_dense.elapsed().as_secs_f64() * 1000.0
+                            );
                         }
                     }
                 }
