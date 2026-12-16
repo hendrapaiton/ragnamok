@@ -4,8 +4,8 @@ Terakhir diperbarui: 2026-12-16 — **Pasca-Fase 9 (D38–D52) selesai**:
 irisan 3 (D50 timing + D51 criterion) terpasang dan terukur; sweep akhir
 per keputusan di Log sesi (D68). Dua batasan terdokumentasi tetap
 terbuka: reranker D42 ditolak pengukuran, gerbang holdout FAIL (0,294).
-`verify.sh` hijau. Roadmap selesai; keputusan fase berikutnya milik user.
-(Reset titik mulai
+`verify.sh` hijau. README dipoles ke keadaan final; roadmap selesai dan
+keputusan lanjutan milik user. (Reset titik mulai
 dari 0, penataan
 ulang repo D55/D56, audit konsistensi S1–S9/B1–B3/R1–R7, dan pin eksak
 plugin Superpowers D59 tetap tercatat di Log sesi.)
@@ -64,6 +64,14 @@ Kriteria tiap fase: `docs/04-roadmap.md`. Aturan kerja: `AGENTS.md`.
 - [x] `scripts/verify.sh` hijau, lalu berhenti dan minta OK user
 
 ## Log sesi
+- 2026-12-16: **Polesan dokumentasi akhir (pilihan (a) user).** `README.md`
+  ditulis ulang dari instruksi “mulai dari 0” menjadi dokumentasi keadaan
+  final: tiga lapis jawaban (XBRL → gerbang abstain → konteks dua tahap),
+  mulai cepat dengan `.env` + estimasi embedding pertama yang benar
+  (372 request untuk 11.893 chunk), tabel perintah lengkap termasuk flag
+  operasional, tabel kualitas terukur apa adanya (termasuk gerbang
+  holdout FAIL 0,294), struktur kode, dan peta dokumen ke D1–D68.
+  Tidak ada perubahan kode. `verify.sh` ALL GREEN.
 - 2026-12-16: **Pasca-Fase 9 irisan 3 selesai (D50/D51) — roadmap tuntas.**
   D50: `Instant` timing per seksi di `--eval` (load chunks 98 ms; BM25
   build+golden 787 ms; reranked golden+holdout 1.019 ms; dense
